@@ -13,75 +13,144 @@
     }
   </script>
   <style>
-    html, body { margin: 0; height: 100%; background: #000; overflow: hidden; font-family: system-ui, sans-serif; }
+    :root { --serif: Georgia, "Times New Roman", serif; --mono: ui-monospace, Consolas, monospace; }
+    html, body { margin: 0; height: 100%; background: #020308; overflow: hidden; font-family: var(--serif); color: #cfdcf0; }
     canvas { display: block; }
-    #aqui {
-      position: absolute; left: 0; top: 0; pointer-events: none; white-space: nowrap;
-      color: #bff3ff; font-size: 13px; letter-spacing: .04em;
-      transform: translate(14px, -50%);
-      text-shadow: 0 0 6px #000, 0 0 2px #000;
+    #labels { position: fixed; inset: 0; pointer-events: none; }
+    .label {
+      position: absolute; transform: translate(-50%, 0); white-space: nowrap; pointer-events: auto; cursor: pointer;
+      font-size: 13px; padding: 1px 6px; color: #dfe8f5; text-shadow: 0 0 6px #000, 0 0 2px #000;
     }
-    #aqui::before { content: ''; display: inline-block; width: 18px; height: 1px; background: #bff3ff; vertical-align: middle; margin-right: 6px; }
-    #info { position: absolute; left: 12px; bottom: 10px; color: #8899aa; font-size: 12px; }
+    .label.aqui { color: #bff3ff; font-style: italic; }
+    .label.oculto { opacity: 0; pointer-events: none; }
+    #info { position: absolute; left: 12px; bottom: 10px; color: #8899aa; font: 12px var(--mono); }
+    #ayudas { position: absolute; right: 12px; top: 12px; display: grid; gap: 6px; font-size: 14px; background: rgba(5,8,16,.7); padding: 10px 12px; border: 1px solid #233; }
+    #ayudas button { font: inherit; background: none; color: inherit; border: 1px solid #456; padding: 3px 8px; cursor: pointer; }
+    #ficha { position: absolute; left: 12px; top: 12px; width: 320px; max-height: 80vh; overflow: auto; background: rgba(5,8,16,.85); border: 1px solid #233; padding: 12px 14px; font-size: 14px; line-height: 1.4; }
+    #ficha h2 { margin: 0 0 4px; font-weight: 400; }
+    #ficha .tipo { font: 11px var(--mono); color: #8aa; text-transform: uppercase; letter-spacing: .1em; }
+    #ficha dl { font: 12px var(--mono); display: grid; grid-template-columns: auto 1fr; gap: 2px 10px; }
+    #ficha dd { margin: 0; }
   </style>
 </head>
 <body>
-  <div id="aqui" style="display:none">Estás aquí</div>
+  <div id="labels"></div>
+  <div id="ficha" hidden></div>
+  <div id="ayudas">
+    <label><input type="checkbox" data-ayuda="anillos" checked /> Anillos de distancia</label>
+    <label><input type="checkbox" data-ayuda="brazos" checked /> Nombres de los brazos</label>
+    <label><input type="checkbox" data-ayuda="radio" checked /> Burbuja de radio</label>
+    <button id="btn-entrada">Ver la entrada</button>
+    <button id="btn-sol">Acercarse al Sol</button>
+  </div>
   <div id="info"></div>
   <script type="module">
     import * as THREE from 'three';
     import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-    import { crearGalaxia, estrellasRecomendadas } from './src/galaxia.js';
+    import { crearGalaxia, estrellasRecomendadas, animacionEntrada } from './src/galaxia.js';
+    import { GALAXIA } from './src/datos.js';
+    import { GALAXIA_EXTRA } from './src/datos-galaxia.js';
+    Object.assign(GALAXIA, GALAXIA_EXTRA);
 
     const params = new URLSearchParams(location.search);
     const estrellas = Number(params.get('estrellas')) || estrellasRecomendadas();
 
-    const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
+    const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
     renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
     renderer.setSize(innerWidth, innerHeight);
-    document.body.appendChild(renderer.domElement);
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    document.body.prepend(renderer.domElement);
 
     const scene = new THREE.Scene();
-    const camera = new THREE.PerspectiveCamera(55, innerWidth / innerHeight, 0.05, 1000);
-    camera.position.set(0, 55, 80);
+    scene.background = new THREE.Color(0x020308);
+    // Igual que main.js
+    const camera = new THREE.PerspectiveCamera(45, innerWidth / innerHeight, 0.05, 4000);
+    const VISTA = new THREE.Vector3(0, 62, 78);
+    camera.position.copy(VISTA);
 
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
-    controls.minDistance = 1;
-    controls.maxDistance = 220;
+    controls.dampingFactor = 0.07;
+    controls.minDistance = 0.3;
+    controls.maxDistance = 260;
 
     const galaxia = crearGalaxia({ estrellas });
     scene.add(galaxia.grupo);
-    // Para depurar desde la consola
-    Object.assign(window, { galaxia, camera, controls, renderer, scene });
+    Object.assign(window, { galaxia, camera, controls, renderer, scene, THREE, GALAXIA, animacionEntrada }); // depuración
 
-    // Clic en marcadores (ignora arrastres de la cámara)
-    const ray = new THREE.Raycaster();
-    const ptr = new THREE.Vector2();
-    let abajo = null;
-    renderer.domElement.addEventListener('pointerdown', (e) => { abajo = [e.clientX, e.clientY]; });
-    renderer.domElement.addEventListener('pointerup', (e) => {
-      if (!abajo || Math.hypot(e.clientX - abajo[0], e.clientY - abajo[1]) > 5) return;
-      ptr.set((e.clientX / innerWidth) * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
-      ray.setFromCamera(ptr, camera);
-      const hit = ray.intersectObjects(galaxia.marcadores, false)[0];
-      if (hit) console.log(hit.object.userData.id);
-    });
-
-    // Etiqueta "Estás aquí" pegada al marcador del Sol
-    const etiqueta = document.getElementById('aqui');
-    const sol = galaxia.marcador('brazo_orion');
-    const v = new THREE.Vector3();
-    function moverEtiqueta() {
-      sol.getWorldPosition(v).project(camera);
-      const visible = v.z < 1 && Math.abs(v.x) < 1.1 && Math.abs(v.y) < 1.1;
-      etiqueta.style.display = visible ? '' : 'none';
-      if (visible) {
-        const x = (v.x * 0.5 + 0.5) * innerWidth;
-        const y = (-v.y * 0.5 + 0.5) * innerHeight;
-        etiqueta.style.transform = `translate(${x + 14}px, ${y}px) translateY(-50%)`;
+    // Etiquetas como las de main.js
+    const etiquetas = [];
+    for (const m of galaxia.marcadores) {
+      const id = m.userData.id;
+      const el = document.createElement('div');
+      el.className = 'label' + (id === 'brazo_orion' ? ' aqui' : '');
+      el.textContent = id === 'brazo_orion' ? 'Estás aquí' : GALAXIA[id]?.nombre ?? id;
+      el.dataset.id = id;
+      el.addEventListener('click', () => seleccionar(id));
+      el.addEventListener('pointerenter', () => galaxia.setHover(id));
+      el.addEventListener('pointerleave', () => galaxia.setHover(null));
+      document.getElementById('labels').appendChild(el);
+      etiquetas.push({ el, obj: m });
+    }
+    const _v = new THREE.Vector3();
+    function actualizarEtiquetas() {
+      for (const e of etiquetas) {
+        if (!e.obj.visible) { e.el.classList.add('oculto'); continue; }
+        e.obj.getWorldPosition(_v).project(camera);
+        if (_v.z > 1) { e.el.classList.add('oculto'); continue; }
+        e.el.classList.remove('oculto');
+        e.el.style.left = `${(_v.x * 0.5 + 0.5) * innerWidth}px`;
+        e.el.style.top = `${(-_v.y * 0.5 + 0.5) * innerHeight + 10}px`;
       }
     }
+
+    // Vuelo simple de cámara
+    let vuelo = null;
+    function volar(pos, tgt, dur = 1.6) {
+      vuelo = { p0: camera.position.clone(), t0: controls.target.clone(), p1: pos, t1: tgt, t: 0, dur };
+    }
+
+    const ficha = document.getElementById('ficha');
+    function seleccionar(id) {
+      const m = galaxia.marcador(id);
+      galaxia.setFoco(id);
+      const c = m.getWorldPosition(new THREE.Vector3());
+      const dir = camera.position.clone().sub(controls.target).normalize();
+      volar(c.clone().addScaledVector(dir, m.userData.vista), c);
+      const f = GALAXIA[id];
+      if (!f) { ficha.hidden = true; return; }
+      ficha.hidden = false;
+      ficha.innerHTML = `<div class="tipo">${f.tipo ?? ''}</div><h2>${f.nombre}</h2><p>${f.resumen}</p>
+        <dl>${Object.entries(f.datos || {}).map(([k, v]) => `<dt>${k}</dt><dd>${typeof v === 'number' ? v.toLocaleString('es-AR') : v}</dd>`).join('')}</dl>
+        ${(f.secciones || []).map((s) => `<h4>${s.titulo}</h4>${s.texto ? `<p>${s.texto}</p>` : ''}${s.filas ? `<dl>${s.filas.map(([a, b]) => `<dt>${a}</dt><dd>${b}</dd>`).join('')}</dl>` : ''}`).join('')}`;
+    }
+    window.seleccionar = seleccionar;
+
+    // Clic y hover sobre marcadores (ignora arrastres de la cámara)
+    const ray = new THREE.Raycaster();
+    const ptr = new THREE.Vector2();
+    const marcadorEn = (e) => {
+      ptr.set((e.clientX / innerWidth) * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
+      ray.setFromCamera(ptr, camera);
+      return ray.intersectObjects(galaxia.marcadores, false)[0]?.object.userData.id ?? null;
+    };
+    let abajo = null;
+    renderer.domElement.addEventListener('pointerdown', (e) => { abajo = [e.clientX, e.clientY]; vuelo = null; });
+    renderer.domElement.addEventListener('pointerup', (e) => {
+      if (!abajo || Math.hypot(e.clientX - abajo[0], e.clientY - abajo[1]) > 5) return;
+      const id = marcadorEn(e);
+      if (id) seleccionar(id);
+    });
+    renderer.domElement.addEventListener('pointermove', (e) => {
+      if (e.buttons) return;
+      const id = marcadorEn(e);
+      galaxia.setHover(id);
+      renderer.domElement.style.cursor = id ? 'pointer' : '';
+    });
+
+    document.querySelectorAll('[data-ayuda]').forEach((cb) => cb.addEventListener('change', () => galaxia.setAyudas({ [cb.dataset.ayuda]: cb.checked })));
+    document.getElementById('btn-entrada').addEventListener('click', () => { vuelo = null; animacionEntrada(camera, controls, { hasta: VISTA }); });
+    document.getElementById('btn-sol').addEventListener('click', () => seleccionar('brazo_orion'));
 
     addEventListener('resize', () => {
       camera.aspect = innerWidth / innerHeight;
@@ -89,17 +158,31 @@
       renderer.setSize(innerWidth, innerHeight);
     });
 
+    if (!params.has('sinentrada')) animacionEntrada(camera, controls, { hasta: VISTA });
+
     const info = document.getElementById('info');
     const reloj = new THREE.Clock();
-    let frames = 0, acum = 0;
+    let frames = 0, acum = 0, msAcum = 0;
     renderer.setAnimationLoop(() => {
-      const dt = reloj.getDelta();
+      const dt = Math.min(reloj.getDelta(), 0.1);
+      const t0 = performance.now();
       galaxia.actualizar(dt);
+      if (vuelo) {
+        vuelo.t = Math.min(1, vuelo.t + dt / vuelo.dur);
+        const k = vuelo.t < 0.5 ? 4 * vuelo.t ** 3 : 1 - Math.pow(-2 * vuelo.t + 2, 3) / 2;
+        camera.position.lerpVectors(vuelo.p0, vuelo.p1, k);
+        controls.target.lerpVectors(vuelo.t0, vuelo.t1, k);
+        if (vuelo.t >= 1) vuelo = null;
+      }
       controls.update();
       renderer.render(scene, camera);
-      moverEtiqueta();
+      actualizarEtiquetas();
+      msAcum += performance.now() - t0;
       frames++; acum += dt;
-      if (acum > 1) { info.textContent = `${estrellas.toLocaleString('es')} estrellas · ${Math.round(frames / acum)} fps`; frames = 0; acum = 0; }
+      if (acum > 1) {
+        info.textContent = `${estrellas.toLocaleString('es')} estrellas · ${Math.round(frames / acum)} fps · ${(msAcum / frames).toFixed(1)} ms CPU/cuadro`;
+        frames = 0; acum = 0; msAcum = 0;
+      }
     });
   </script>
 </body>

@@ -2,11 +2,15 @@
 <html lang="es">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#06070b" />
   <title>Cosmos · de la Vía Láctea al Sistema Solar</title>
-  <link rel="stylesheet" href="src/style.css?v=10" />
-  <link rel="stylesheet" href="src/aprender.css?v=10" />
-  <link rel="stylesheet" href="src/capas.css?v=10" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,500;0,600;1,500;1,600&family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap" />
+  <link rel="stylesheet" href="src/style.css?v=21" />
+  <link rel="stylesheet" href="src/aprender.css?v=11" />
+  <link rel="stylesheet" href="src/capas.css?v=11" />
   <script type="importmap">
     {
       "imports": {
@@ -16,14 +20,51 @@
     }
   </script>
 </head>
-<body>
+<body data-modo="galaxia">
+  <!-- íconos de línea: <svg class="ico"><use href="#i-..."/></svg> (también los usa ficha.js) -->
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <defs>
+      <symbol id="i-galaxia" viewBox="0 0 24 24"><ellipse cx="12" cy="12" rx="10" ry="4.2" transform="rotate(-18 12 12)"/><path d="M12 12c2.8-2.6 6.4-1.8 7.4.4M12 12c-2.8 2.6-6.4 1.8-7.4-.4"/><circle cx="12" cy="12" r="1.3"/></symbol>
+      <symbol id="i-sol" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1"/></symbol>
+      <symbol id="i-pausa" viewBox="0 0 24 24"><path d="M9 6v12M15 6v12"/></symbol>
+      <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 10.5V17M12 7.2v.6"/></symbol>
+      <symbol id="i-todo" viewBox="0 0 24 24"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/><circle cx="12" cy="12" r="2.2"/></symbol>
+      <symbol id="i-escala" viewBox="0 0 24 24"><path d="M12 4v16M8 20h8M5 7h14M5 7l-2.8 6h5.6zM19 7l-2.8 6h5.6z"/></symbol>
+      <symbol id="i-cerrar" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+      <symbol id="i-globo" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><ellipse cx="12" cy="12" rx="3.6" ry="8.5"/><path d="M3.5 12h17"/></symbol>
+      <symbol id="i-luz" viewBox="0 0 24 24"><circle cx="5" cy="12" r="2"/><path d="M9 12h11M17 9l3 3-3 3M5 7v1.3M5 15.7V17"/></symbol>
+      <symbol id="i-reticula" viewBox="0 0 24 24"><circle cx="12" cy="12" r="6"/><path d="M12 2.5v5M12 16.5v5M2.5 12h5M16.5 12h5"/></symbol>
+      <symbol id="i-flecha" viewBox="0 0 24 24"><path d="M4 12h15M14 7l5 5-5 5"/></symbol>
+    </defs>
+  </svg>
+
   <div id="viewer"></div>
   <div id="labels"></div>
   <div id="fade"></div>
 
+  <!-- el loader va antes de la interfaz: cuando recibe .done, el CSS anima lo que viene después -->
+  <div id="loader" role="status">
+    <svg class="astrolabio" viewBox="0 0 120 120" aria-hidden="true">
+      <circle class="a-aro" cx="60" cy="60" r="57"/>
+      <g class="a-giro"><circle class="a-ticks" cx="60" cy="60" r="51"/><circle class="a-ticks-l" cx="60" cy="60" r="51"/></g>
+      <path class="a-cruz" d="M60 0v22M60 98v22M0 60h22M98 60h22"/>
+      <circle class="a-orbita" cx="60" cy="60" r="33"/>
+      <g class="a-planeta"><circle cx="93" cy="60" r="3.2"/></g>
+      <circle class="a-sol" cx="60" cy="60" r="4.5"/>
+    </svg>
+    <div class="loader-titulo">Cosmos</div>
+    <span class="loader-estado">Cargando el universo…</span>
+    <div class="bar"><div id="progress"></div></div>
+    <div class="loader-pie"><b id="pct">000</b> % · Atlas del cielo</div>
+  </div>
+
+  <div class="marco" aria-hidden="true"></div>
+
   <header>
-    <h1>Cosmos</h1>
+    <p class="plancha">Atlas del cielo</p>
+    <h1 aria-label="Cosmos"><span class="l" style="--i:0">C</span><span class="l" style="--i:1">o</span><span class="l" style="--i:2">s</span><span class="l" style="--i:3">m</span><span class="l" style="--i:4">o</span><span class="l" style="--i:5">s</span></h1>
     <p id="subtitulo">La Vía Láctea</p>
+    <p class="escala" aria-hidden="true"></p>
   </header>
 
   <p id="ayuda">Tocá un punto brillante para explorar</p>
@@ -33,36 +74,51 @@
   <!-- control de capas del Sistema Solar (órbitas, lunas, cinturones): lo crea src/sistema.js -->
   <div id="slot-capas"></div>
 
-  <aside id="panel" aria-hidden="true">
-    <button id="cerrar" aria-label="Cerrar">✕</button>
+  <aside id="panel" aria-hidden="true" aria-label="Ficha">
+    <div class="asa" aria-hidden="true"></div>
+    <button id="cerrar" aria-label="Cerrar ficha"><svg class="ico"><use href="#i-cerrar"/></svg></button>
     <div id="panel-contenido"></div>
   </aside>
 
-  <nav id="barra">
+  <nav id="barra" aria-label="Controles">
     <div class="grupo" id="grupo-sistema" hidden>
-      <button id="btn-galaxia" title="Volver a la Vía Láctea">🌌 Vía Láctea</button>
+      <button id="btn-galaxia" title="Volver a la Vía Láctea"><svg class="ico"><use href="#i-galaxia"/></svg><span>Vía Láctea</span></button>
       <span class="sep"></span>
       <span class="etq">Tiempo</span>
-      <button data-vel="0">⏸</button>
-      <button data-vel="1" class="activo">×1</button>
-      <button data-vel="10">×10</button>
-      <button data-vel="100">×100</button>
+      <button data-vel="0" title="Pausa" aria-label="Pausa"><svg class="ico"><use href="#i-pausa"/></svg></button>
+      <button data-vel="1" class="activo" title="Velocidad ×1">×1</button>
+      <button data-vel="10" title="10 veces más rápido">×10</button>
+      <button data-vel="100" title="100 veces más rápido">×100</button>
       <span class="sep"></span>
-      <button id="btn-vista" title="Ver todo el sistema">⤢ Todo</button>
-      <button id="btn-real" title="Ver los tamaños reales comparados con el Sol">⚖ Tamaños reales</button>
+      <button id="btn-vista" title="Ver todo el sistema"><svg class="ico"><use href="#i-todo"/></svg><span class="largo">Ver todo</span><span class="corto">Todo</span></button>
+      <button id="btn-real" title="Ver los tamaños reales comparados con el Sol"><svg class="ico"><use href="#i-escala"/></svg><span class="largo">Tamaños reales</span><span class="corto">Real</span></button>
     </div>
     <div class="grupo" id="grupo-galaxia">
-      <button id="btn-info-galaxia">ⓘ ¿Qué es la Vía Láctea?</button>
-      <button id="btn-entrar" class="primario">☀ Ir al Sistema Solar</button>
+      <button id="btn-ayudas" class="activo" title="Anillos de distancia y nombres de los brazos"><svg class="ico"><use href="#i-reticula"/></svg><span class="largo">Escala</span><span class="corto">Escala</span></button>
+      <button id="btn-info-galaxia"><svg class="ico"><use href="#i-info"/></svg><span class="largo">¿Qué es la Vía Láctea?</span><span class="corto">Qué es</span></button>
+      <button id="btn-entrar" class="primario"><svg class="ico"><use href="#i-sol"/></svg><span>Ir al Sistema Solar</span><svg class="ico flecha"><use href="#i-flecha"/></svg></button>
     </div>
   </nav>
 
   <p id="nota-real"></p>
 
-  <div id="loader"><div class="bar"><div id="progress"></div></div><span>Cargando el universo…</span></div>
-
   <footer>Texturas: Solar System Scope (CC BY 4.0) · Datos: NASA</footer>
 
-  <script type="module" src="src/main.js?v=11"></script>
+  <script>
+    // detalles de interfaz independientes de la escena: el porcentaje del loader y
+    // la animación del subtítulo cuando main.js cambia de escena
+    (() => {
+      const prog = document.getElementById("progress"), pct = document.getElementById("pct");
+      new MutationObserver(() => {
+        const n = Math.round(parseFloat(prog.style.width) || 0);
+        pct.textContent = String(Math.min(100, n)).padStart(3, "0");
+      }).observe(prog, { attributes: true, attributeFilter: ["style"] });
+      const sub = document.getElementById("subtitulo");
+      new MutationObserver(() => {
+        sub.classList.remove("cambio"); void sub.offsetWidth; sub.classList.add("cambio");
+      }).observe(sub, { childList: true, characterData: true, subtree: true });
+    })();
+  </script>
+  <script type="module" src="src/main.js?v=12"></script>
 </body>
 </html>

@@ -8,7 +8,7 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { app } from "./app.js";
-import { crearGalaxia, estrellasRecomendadas } from "./galaxia.js";
+import { crearGalaxia, estrellasRecomendadas, animacionEntrada } from "./galaxia.js";
 import { crearSistema } from "./sistema.js";
 import { mostrarFicha, cerrarFicha, fichaAbierta } from "./ficha.js";
 import { CUERPOS, GALAXIA } from "./datos.js";
@@ -40,7 +40,7 @@ const galaxia = crearGalaxia({ estrellas: estrellasRecomendadas() });
 sceneG.add(galaxia.grupo);
 app.galaxia = galaxia;
 
-const VISTA_GALAXIA = { pos: new THREE.Vector3(0, 62, 78), target: new THREE.Vector3(), min: 4, max: 260 };
+const VISTA_GALAXIA = { pos: new THREE.Vector3(0, 62, 78), target: new THREE.Vector3(), min: 0.5, max: 260 };
 const VISTA_SISTEMA = { pos: new THREE.Vector3(0, 58, 104), target: new THREE.Vector3(), min: 1.2, max: 400 };
 
 let sistema = null;
@@ -72,7 +72,7 @@ function etiqueta(texto, obj, modoE, id, clase = "", padre = null) {
 }
 for (const m of galaxia.marcadores) {
   const id = m.userData.id;
-  const nombre = id === "brazo_orion" ? "☀ Estás aquí" : GALAXIA[id]?.nombre ?? id;
+  const nombre = id === "brazo_orion" ? "Estás aquí" : GALAXIA[id]?.nombre ?? id;
   etiqueta(nombre, m, "galaxia", id, id === "brazo_orion" ? "aqui" : id === "nebulosa_orion" ? "abajo" : "");
 }
 
@@ -122,16 +122,25 @@ function seleccionar(id) {
     app.focoId = id;
     focoUltimo.copy(c);
     controls.minDistance = r * 1.4;
-    volar(c.clone().addScaledVector(dir, dist), c, 1.8);
+    // si algo tapa la parte de abajo (tarjeta del recorrido en celular), mirar un poco más abajo
+    // del planeta para que quede más arriba en pantalla
+    const tgt = c.clone();
+    const margen = app.margenInferior || 0;
+    if (margen > 0) {
+      const visible = 2 * dist * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+      tgt.y -= (margen / innerHeight) * visible * 0.5;
+    }
+    volar(c.clone().addScaledVector(dir, dist), tgt, 1.8);
     mostrarFicha(CUERPOS[id], id);
     app.emit("seleccion", id);
   } else if (app.modo === "galaxia") {
     if (id === "brazo_orion") { entrarAlSistema(); return; }
     const m = galaxia.marcadores.find((x) => x.userData.id === id);
     if (m) {
+      galaxia.setFoco?.(id); // que no se oculte al acercarnos (los cercanos al Sol tienen nivel de detalle)
       const c = m.getWorldPosition(new THREE.Vector3());
       const dir = camera.position.clone().sub(c).normalize();
-      volar(c.clone().addScaledVector(dir, 22), c, 1.6);
+      volar(c.clone().addScaledVector(dir, m.userData.vista ?? 22), c, 1.6);
     }
     if (GALAXIA[id]) mostrarFicha(GALAXIA[id], id);
     app.emit("seleccion", id);
@@ -155,7 +164,9 @@ renderer.domElement.addEventListener("pointerup", (e) => {
 renderer.domElement.addEventListener("pointermove", (e) => {
   puntero.set((e.clientX / innerWidth) * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
   ray.setFromCamera(puntero, camera);
-  renderer.domElement.style.cursor = ray.intersectObjects(objetivos(), false).length ? "pointer" : "";
+  const hit = ray.intersectObjects(objetivos(), false)[0];
+  renderer.domElement.style.cursor = hit ? "pointer" : "";
+  if (app.modo === "galaxia") galaxia.setHover?.(hit ? hit.object.userData?.id ?? null : null);
 });
 
 // ------------------------------------------------------------------ cambio de escena
@@ -247,7 +258,16 @@ $("#btn-vista")?.addEventListener("click", verTodo);
 $("#btn-real")?.addEventListener("click", () => ponerModoReal(!sistema?.modoReal));
 $("#btn-info-galaxia")?.addEventListener("click", () => mostrarFicha(GALAXIA.via_lactea, "via_lactea"));
 document.querySelectorAll("[data-vel]").forEach((b) => b.addEventListener("click", () => setVelocidad(Number(b.dataset.vel))));
-app.on("ficha-cerrada", () => { if (app.modo === "sistema" && app.focoId) verTodo(); });
+app.on("ficha-cerrada", () => {
+  galaxia.setFoco?.(null);
+  if (document.body.classList.contains("en-recorrido")) return; // el recorrido maneja la cámara
+  if (app.modo === "sistema" && app.focoId) verTodo();
+});
+$("#btn-ayudas")?.addEventListener("click", (e) => {
+  const on = !(galaxia.ayudas?.anillos ?? true);
+  galaxia.setAyudas?.({ anillos: on, brazos: on, radio: on });
+  e.currentTarget.classList.toggle("activo", on);
+});
 addEventListener("keydown", (e) => {
   if (e.key === "Escape") { cerrarFicha(); if (app.modo === "sistema") verTodo(); }
 });
@@ -259,7 +279,12 @@ for (const m of ["./aprender.js", "./recorrido.js"]) import(m).catch((e) => cons
 setModo("galaxia");
 aplicarVista(VISTA_GALAXIA);
 camera.position.set(0, 140, 190);
-volar(VISTA_GALAXIA.pos, VISTA_GALAXIA.target, 3.2);
+if (animacionEntrada && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+  // entrada cinematográfica: la galaxia se arma mientras la cámara baja girando
+  animacionEntrada(camera, controls, { hasta: VISTA_GALAXIA.pos, objetivo: VISTA_GALAXIA.target });
+} else {
+  volar(VISTA_GALAXIA.pos, VISTA_GALAXIA.target, 3.2);
+}
 
 // ------------------------------------------------------------------ loop
 const clock = new THREE.Clock();

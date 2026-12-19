@@ -1,14 +1,39 @@
 // galaxia.js — Vía Láctea como nube de partículas (three.js, sin build).
 //
 // Uso:
-//   import { crearGalaxia } from './src/galaxia.js';
+//   import { crearGalaxia, animacionEntrada } from './src/galaxia.js';
 //   const galaxia = crearGalaxia({ estrellas: 150000 });
 //   scene.add(galaxia.grupo);
 //   // en el loop: galaxia.actualizar(dt)
 //   // galaxia.marcadores: Sprites clickeables con userData.id
 //
-// Escala: 1 unidad = 1.000 años luz. El disco ocupa el plano XZ (Y es "arriba").
+// API de la galaxia (lo que devuelve crearGalaxia):
+//   grupo, marcadores, actualizar(dt), marcador(id), velocidad, dispose()
+//   setAyudas({ anillos, brazos, radio })   prende/apaga las ayudas de escala (cualquier
+//                                           subconjunto; las que no pasás no cambian):
+//       anillos  círculos cada 10.000 años luz desde el centro, con rótulo, y la órbita del Sol
+//       brazos   nombres de los brazos escritos sobre el plano; se desvanecen al acercarte
+//       radio    burbuja de ~100 años luz alrededor del Sol: hasta dónde llegaron
+//                nuestras señales de radio (solo se ve con la cámara muy cerca del Sol)
+//   ayudas                                  estado actual, { anillos, brazos, radio } (solo lectura)
+//   setHover(id | null)                     resalta un marcador (agranda y acelera su onda)
+//   setFoco(id | null)                      fuerza visible un marcador aunque la cámara esté lejos
+//   intro                                   0..1, aparición de la galaxia (1 = completa)
+//
+// Marcadores con nivel de detalle: los que están muy cerca del Sol (Pléyades, Betelgeuse,
+// Orión) se ocultan con la cámara lejos, para no taparse con "Estás aquí". Un marcador oculto
+// tiene visible = false (main.js ya oculta su etiqueta) y no responde al raycast.
+// userData de cada marcador: { id, nombre, descripcion, verDesde, vista }; `vista` es la
+// distancia de cámara sugerida para acercarse a ese marcador.
+//
+// animacionEntrada(camera, controls, { hasta, objetivo, duracion })  → Promise
+//   Entrada cinematográfica: la galaxia se arma desde el centro mientras la cámara baja
+//   girando hasta la vista general. Usa la última galaxia creada. La promesa se resuelve
+//   al terminar; tiene .cancelar(). Un clic o arrastre del usuario la corta.
+//
+// Escala: 1 unidad = 1.000 años luz. El disco ocupa el plano XZ (Y es "arriba", el norte galáctico).
 // El disco visible mide ~100.000 al de diámetro; el Sol está a 26 unidades del centro.
+// Coordenadas galácticas: l = 0° apunta del Sol al centro y l = 90° hacia donde gira el disco.
 
 import * as THREE from 'three';
 
@@ -167,25 +192,36 @@ const VERT_COMUN = /* glsl */ `
   uniform float uEscala;     // px por unidad de mundo a distancia 1
   uniform float uTamMax;
   uniform float uTitileo;
+  uniform float uFrec;       // multiplica la frecuencia del titileo (nebulosas: lento)
+  uniform float uIntro;      // 0..1: la galaxia se arma desde el centro hacia afuera
+  uniform float uDeriva;     // amplitud del vaivén lento (polvo)
   varying vec3 vColor;
   varying float vBrillo;
 
-  vec3 rotar(vec3 p) {
-    float a = -uTiempo * aOmega;        // rotación horaria vista desde +Y: brazos "a la zaga"
+  vec3 rotar(vec3 p, float extra) {
+    float a = -uTiempo * aOmega - extra; // rotación horaria vista desde +Y: brazos "a la zaga"
     float c = cos(a), s = sin(a);
     return vec3(p.x * c - p.z * s, p.y, p.x * s + p.z * c);
   }
 
   void calcular() {
-    vec4 mv = modelViewMatrix * vec4(rotar(position), 1.0);
+    vec3 p = position;
+    float r = length(p.xz);
+    // Aparición: cada radio aparece un poco después que el anterior, girando.
+    float ap = clamp((uIntro * 1.7 - min(r, 70.0) / 70.0) / 0.7, 0.0, 1.0);
+    ap = ap * ap * (3.0 - 2.0 * ap);
+    float giro = (1.0 - ap) * (1.0 - ap) * 2.2;
+    p.xz *= 0.55 + 0.45 * ap;
+    p.xz += vec2(sin(uReloj * 0.11 + aFase * 53.0), cos(uReloj * 0.083 + aFase * 37.0)) * uDeriva;
+    vec4 mv = modelViewMatrix * vec4(rotar(p, giro), 1.0);
     gl_Position = projectionMatrix * mv;
     float px = aTam * uEscala / max(-mv.z, 0.001);
-    float brillo = 1.0;
+    float brillo = ap;
     // Puntos más chicos que un píxel: se apagan en vez de parpadear.
     if (px < 1.5) { brillo = px / 1.5; px = 1.5; }
     if (px > uTamMax) { brillo *= sqrt(uTamMax / px); px = uTamMax; }
     gl_PointSize = px;
-    float tw = 1.0 + uTitileo * sin(uReloj * (0.6 + 2.4 * fract(aFase * 7.31)) + aFase * 6.2831);
+    float tw = 1.0 + uTitileo * sin(uReloj * uFrec * (0.6 + 2.4 * fract(aFase * 7.31)) + aFase * 6.2831);
     vBrillo = brillo * tw;
     vColor = color;
   }
@@ -222,7 +258,19 @@ const FRAG_POLVO = /* glsl */ `
   }
 `;
 
-function materialPuntos({ frag, blending, titileo = 0.12, tamMax = 14, extra = {} }) {
+// Glow suave de nebulosas (aditivo).
+const FRAG_NEBULOSA = /* glsl */ `
+  varying vec3 vColor;
+  varying float vBrillo;
+  void main() {
+    float d = length(gl_PointCoord - 0.5) * 2.0;
+    if (d > 1.0) discard;
+    float a = exp(-d * d * 3.5) * (1.0 - d);
+    gl_FragColor = vec4(vColor, a * vBrillo);
+  }
+`;
+
+function materialPuntos({ frag, blending, titileo = 0.12, tamMax = 14, frec = 1, deriva = 0, extra = {} }) {
   return new THREE.ShaderMaterial({
     uniforms: {
       uTiempo: { value: 0 },
@@ -230,6 +278,9 @@ function materialPuntos({ frag, blending, titileo = 0.12, tamMax = 14, extra = {
       uEscala: { value: 800 },
       uTamMax: { value: tamMax },
       uTitileo: { value: titileo },
+      uFrec: { value: frec },
+      uIntro: { value: 1 },
+      uDeriva: { value: deriva },
       ...extra,
     },
     vertexShader: VERT,
@@ -255,66 +306,255 @@ function ajustarEscala(points) {
 }
 
 // ---------------------------------------------------------------------------
-// Marcadores
+// Coordenadas galácticas
 // ---------------------------------------------------------------------------
 
-function texturaAnillo() {
-  const s = 128;
+const SOL = new THREE.Vector3(R_SOL * Math.cos(ANG_SOL), 0, R_SOL * Math.sin(ANG_SOL));
+const DEG = Math.PI / 180;
+
+/**
+ * Posición en la escena de un objeto con longitud l y latitud b galácticas (en grados)
+ * a `dist` mil años luz del Sol. l = 0 apunta al centro; l = 90 hacia donde gira el disco.
+ */
+export function posicionGalactica(l, b, dist) {
+  const ux = Math.cos(ANG_SOL), uz = Math.sin(ANG_SOL); // del centro al Sol
+  const vx = Math.sin(ANG_SOL), vz = -Math.cos(ANG_SOL); // sentido de giro en el Sol
+  const cl = Math.cos(l * DEG), sl = Math.sin(l * DEG), cb = Math.cos(b * DEG), sb = Math.sin(b * DEG);
+  const h = dist * cb;
+  return new THREE.Vector3(SOL.x + h * (-cl * ux + sl * vx), dist * sb, SOL.z + h * (-cl * uz + sl * vz));
+}
+
+// ---------------------------------------------------------------------------
+// Texto en canvas (serif de atlas)
+// ---------------------------------------------------------------------------
+
+function familiaSerif() {
+  try {
+    const v = getComputedStyle(document.documentElement).getPropertyValue('--serif').trim();
+    if (v) return v;
+  } catch { /* sin DOM */ }
+  return 'Georgia, "Times New Roman", serif';
+}
+
+// Texturas de texto que se redibujan cuando cargan las tipografías web.
+const _textos = new Set();
+let _escuchaFuentes = false;
+function escucharFuentes() {
+  if (_escuchaFuentes || typeof document === 'undefined' || !document.fonts) return;
+  _escuchaFuentes = true;
+  const redibujar = () => { for (const t of _textos) t.redibujar(); };
+  document.fonts.ready.then(redibujar);
+  document.fonts.addEventListener?.('loadingdone', redibujar);
+}
+
+/**
+ * Textura con una línea de texto. opciones: { px, italica, espaciado (em), color, mayus }.
+ * Devuelve { textura, aspecto } (aspecto = ancho / alto del canvas).
+ */
+function texturaTexto(texto, { px = 64, italica = false, espaciado = 0.08, color = '#dfe8f5', mayus = false, peso = 400 } = {}) {
+  const cv = document.createElement('canvas');
+  const ctx = cv.getContext('2d');
+  const tx = mayus ? texto.toUpperCase() : texto;
+  const textura = new THREE.CanvasTexture(cv);
+  textura.colorSpace = THREE.SRGBColorSpace;
+  textura.anisotropy = 4;
+  const obj = { textura, aspecto: 1 };
+  obj.redibujar = () => {
+    const fuente = `${italica ? 'italic ' : ''}${peso} ${px}px ${familiaSerif()}`;
+    ctx.font = fuente;
+    const esp = espaciado * px;
+    const chars = [...tx];
+    const anchos = chars.map((c) => ctx.measureText(c).width);
+    const ancho = anchos.reduce((s, w) => s + w, 0) + esp * Math.max(0, chars.length - 1);
+    const pad = Math.ceil(px * 0.35);
+    const w = Math.ceil(ancho + pad * 2), h = Math.ceil(px * 1.5);
+    // Mantener el tamaño del canvas si ya existe (una textura no cambia de tamaño en WebGL).
+    if (!obj.w) { cv.width = w; cv.height = h; obj.w = w; obj.h = h; }
+    ctx.clearRect(0, 0, cv.width, cv.height);
+    const k = Math.min(1, (cv.width - pad * 2) / Math.max(1, ancho));
+    ctx.save();
+    ctx.translate(pad, cv.height / 2);
+    ctx.scale(k, 1);
+    ctx.font = fuente;
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = color;
+    ctx.shadowColor = 'rgba(0,0,0,0.9)';
+    ctx.shadowBlur = px * 0.12;
+    let x = 0;
+    chars.forEach((c, i) => { ctx.fillText(c, x, 0); x += anchos[i] + esp; });
+    ctx.restore();
+    obj.aspecto = cv.width / cv.height;
+    textura.needsUpdate = true;
+  };
+  obj.redibujar();
+  _textos.add(obj);
+  escucharFuentes();
+  return obj;
+}
+
+/** Sprite de texto de tamaño fijo en pantalla. `alto` ≈ fracción de la altura de la vista. */
+function spriteTexto(texto, alto, opciones = {}) {
+  const t = texturaTexto(texto, opciones);
+  const mat = new THREE.SpriteMaterial({ map: t.textura, transparent: true, depthTest: false, depthWrite: false, sizeAttenuation: false });
+  const s = new THREE.Sprite(mat);
+  s.scale.set(alto * t.aspecto, alto, 1);
+  s.center.set(0, 0.5);
+  s.renderOrder = 12;
+  s.userData.texto = t;
+  return s;
+}
+
+// ---------------------------------------------------------------------------
+// Texturas de marcadores
+// ---------------------------------------------------------------------------
+
+function canvasCuadrado(s, dibujar) {
   const cv = document.createElement('canvas');
   cv.width = cv.height = s;
-  const ctx = cv.getContext('2d');
-  const c = s / 2;
-  const glow = ctx.createRadialGradient(c, c, 0, c, c, c);
-  glow.addColorStop(0, 'rgba(255,255,255,0.9)');
-  glow.addColorStop(0.12, 'rgba(255,255,255,0.55)');
-  glow.addColorStop(0.3, 'rgba(255,255,255,0.08)');
-  glow.addColorStop(1, 'rgba(255,255,255,0)');
-  ctx.fillStyle = glow;
-  ctx.fillRect(0, 0, s, s);
-  ctx.strokeStyle = 'rgba(255,255,255,0.95)';
-  ctx.lineWidth = 5;
-  ctx.beginPath();
-  ctx.arc(c, c, s * 0.38, 0, Math.PI * 2);
-  ctx.stroke();
+  dibujar(cv.getContext('2d'), s / 2, s);
   const t = new THREE.CanvasTexture(cv);
   t.colorSpace = THREE.SRGBColorSpace;
   return t;
 }
 
+// Punto central, halo suave y anillo fino.
+function texturaMarcador() {
+  return canvasCuadrado(128, (ctx, c, s) => {
+    const glow = ctx.createRadialGradient(c, c, 0, c, c, c);
+    glow.addColorStop(0, 'rgba(255,255,255,1)');
+    glow.addColorStop(0.07, 'rgba(255,255,255,0.9)');
+    glow.addColorStop(0.16, 'rgba(255,255,255,0.25)');
+    glow.addColorStop(0.45, 'rgba(255,255,255,0.05)');
+    glow.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = glow;
+    ctx.fillRect(0, 0, s, s);
+    ctx.strokeStyle = 'rgba(255,255,255,0.95)';
+    ctx.lineWidth = 3.5;
+    ctx.beginPath();
+    ctx.arc(c, c, s * 0.36, 0, Math.PI * 2);
+    ctx.stroke();
+  });
+}
+
+// Anillo fino para la onda que se expande.
+function texturaOnda() {
+  return canvasCuadrado(128, (ctx, c, s) => {
+    ctx.strokeStyle = 'rgba(255,255,255,1)';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.arc(c, c, s * 0.45, 0, Math.PI * 2);
+    ctx.stroke();
+  });
+}
+
+// Retícula de "Estás aquí": círculo partido con cuatro marcas, como en una carta.
+function texturaReticula() {
+  return canvasCuadrado(256, (ctx, c, s) => {
+    ctx.strokeStyle = 'rgba(255,255,255,1)';
+    ctx.lineWidth = 4;
+    const r = s * 0.36;
+    for (let i = 0; i < 4; i++) {
+      const a = (i * Math.PI) / 2;
+      ctx.beginPath();
+      ctx.arc(c, c, r, a + 0.22, a + Math.PI / 2 - 0.22);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(c + Math.cos(a) * (r - s * 0.06), c + Math.sin(a) * (r - s * 0.06));
+      ctx.lineTo(c + Math.cos(a) * (r + s * 0.1), c + Math.sin(a) * (r + s * 0.1));
+      ctx.stroke();
+    }
+  });
+}
+
+// Andrómeda: espiral vista de costado, dibujada a mano en canvas.
+function texturaAndromeda() {
+  return canvasCuadrado(256, (ctx, c, s) => {
+    ctx.save();
+    ctx.translate(c, c);
+    ctx.scale(1, 0.32);
+    const g = ctx.createRadialGradient(0, 0, 0, 0, 0, c);
+    g.addColorStop(0, 'rgba(255,240,215,1)');
+    g.addColorStop(0.08, 'rgba(255,225,185,0.85)');
+    g.addColorStop(0.35, 'rgba(200,190,200,0.28)');
+    g.addColorStop(0.7, 'rgba(150,170,210,0.1)');
+    g.addColorStop(1, 'rgba(150,170,210,0)');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(0, 0, c, 0, Math.PI * 2);
+    ctx.fill();
+    // Franjas de polvo
+    ctx.strokeStyle = 'rgba(0,0,0,0.35)';
+    ctx.lineWidth = 5;
+    for (const k of [0.45, 0.62]) {
+      ctx.beginPath();
+      ctx.ellipse(0, c * 0.06, c * k, c * k * 0.82, 0, Math.PI * 1.05, Math.PI * 1.95);
+      ctx.stroke();
+    }
+    ctx.restore();
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Marcadores
+// ---------------------------------------------------------------------------
+
+// Cerca del Sol los marcadores se tapan: se muestran solo si la cámara está a menos de
+// `verDesde` unidades. ~27 × la distancia al Sol deja unos 40 px entre ellos.
+const verDesde = (p) => Math.max(10, p.distanceTo(SOL) * 27);
+
+// rota: 'disco' (gira con su radio), 'sol' (rígido con el Sol: fuera del disco).
 const DEF_MARCADORES = [
   {
     id: 'centro',
-    nombre: 'Sagitario A*',
     descripcion: 'Agujero negro supermasivo en el centro de la Vía Láctea',
-    pos: [0, 0, 0],
+    pos: new THREE.Vector3(0, 0, 0),
     color: 0xffb066,
     escala: 0.05,
   },
   {
     id: 'brazo_orion',
-    nombre: 'Sistema Solar',
     descripcion: 'Brazo de Orión, a ~26.000 años luz del centro, entre Sagitario y Perseo',
-    pos: [R_SOL * Math.cos(ANG_SOL), 0.06, R_SOL * Math.sin(ANG_SOL)],
+    pos: new THREE.Vector3(SOL.x, 0.06, SOL.z),
     color: 0x7fe3ff,
-    escala: 0.05,
+    escala: 0.06,
+    sol: true,
   },
   {
     id: 'nebulosa_orion',
-    nombre: 'Nebulosa de Orión',
     descripcion: 'Región de formación estelar a ~1.344 años luz del Sol',
-    // Hacia el anticentro y algo "adelante", a 1,35 unidades del Sol.
-    pos: [
-      R_SOL * Math.cos(ANG_SOL) + 1.35 * Math.cos(ANG_SOL + 0.5),
-      -0.13,
-      R_SOL * Math.sin(ANG_SOL) + 1.35 * Math.sin(ANG_SOL + 0.5),
-    ],
+    pos: posicionGalactica(209.0, -19.4, 1.344),
     color: 0xff7fb0,
     escala: 0.035,
+    vista: 6,
   },
+  { id: 'pleyades', descripcion: 'Cúmulo abierto a 444 años luz', pos: posicionGalactica(166.6, -23.5, 0.444), color: 0xa9c8ff, escala: 0.032, vista: 4.5 },
+  { id: 'betelgeuse', descripcion: 'Supergigante roja de Orión', pos: posicionGalactica(199.8, -9.0, 0.55), color: 0xff9a5c, escala: 0.032, vista: 4.5 },
+  { id: 'nebulosa_quilla', descripcion: 'Nebulosa de la Quilla, en el brazo de Sagitario', pos: posicionGalactica(287.6, -0.6, 7.5), color: 0xff8a7a, escala: 0.038, vista: 16 },
+  { id: 'nebulosa_aguila', descripcion: 'Nebulosa del Águila y los Pilares de la Creación', pos: posicionGalactica(17.0, 0.8, 6.5), color: 0xffb36b, escala: 0.036, vista: 16 },
+  { id: 'nebulosa_cangrejo', descripcion: 'Resto de la supernova de 1054', pos: posicionGalactica(184.6, -5.8, 6.5), color: 0x9fd3ff, escala: 0.034, vista: 16 },
+  { id: 'cygnus_x1', descripcion: 'Agujero negro estelar en el Cisne', pos: posicionGalactica(71.3, 3.1, 7.2), color: 0xc7a4ff, escala: 0.034, vista: 16 },
+  { id: 'omega_centauri', descripcion: 'El mayor cúmulo globular de la galaxia, en el halo', pos: posicionGalactica(309.1, 15.0, 17), color: 0xffd9a0, escala: 0.036, vista: 22 },
+  { id: 'nube_grande_magallanes', descripcion: 'Galaxia satélite a 160.000 años luz', pos: posicionGalactica(280.5, -32.9, 160), color: 0xbfe3ff, escala: 0.042, rota: 'sol', vista: 45 },
+  { id: 'nube_pequena_magallanes', descripcion: 'Galaxia satélite a 200.000 años luz', pos: posicionGalactica(302.8, -44.3, 200), color: 0xd6e8ff, escala: 0.038, rota: 'sol', vista: 35 },
+  // Andrómeda está a 2.500 unidades: la ponemos en su dirección real, pero mucho más cerca.
+  { id: 'andromeda', descripcion: 'Galaxia de Andrómeda (dirección real, distancia no a escala)', pos: posicionGalactica(121.17, -21.57, 190), color: 0xf3d9b0, escala: 0.04, rota: 'sol', vista: 40 },
 ];
+// Nombres de respaldo (las etiquetas usan GALAXIA[id].nombre de datos.js / datos-galaxia.js).
+const NOMBRES = {
+  centro: 'Sagitario A*', brazo_orion: 'Sistema Solar', nebulosa_orion: 'Nebulosa de Orión',
+  pleyades: 'Las Pléyades', betelgeuse: 'Betelgeuse', nebulosa_quilla: 'Nebulosa de la Quilla',
+  nebulosa_aguila: 'Nebulosa del Águila', nebulosa_cangrejo: 'Nebulosa del Cangrejo', cygnus_x1: 'Cygnus X-1',
+  omega_centauri: 'Omega Centauri', nube_grande_magallanes: 'Gran Nube de Magallanes',
+  nube_pequena_magallanes: 'Pequeña Nube de Magallanes', andromeda: 'Galaxia de Andrómeda',
+};
+for (const d of DEF_MARCADORES) {
+  d.nombre = NOMBRES[d.id];
+  if (d.sol || d.id === 'centro' || d.rota === 'sol') d.verDesde = Infinity;
+  else d.verDesde = d.id === 'omega_centauri' ? Infinity : verDesde(d.pos);
+}
 
 function crearMarcadores() {
-  const tex = texturaAnillo();
+  const tex = texturaMarcador();
   return DEF_MARCADORES.map((d, i) => {
     const mat = new THREE.SpriteMaterial({
       map: tex,
@@ -328,20 +568,246 @@ function crearMarcadores() {
     const s = new THREE.Sprite(mat);
     s.renderOrder = 10;
     s.scale.setScalar(d.escala);
-    const base = new THREE.Vector3(...d.pos);
+    const base = d.pos.clone();
     s.position.copy(base);
     s.userData = {
       id: d.id,
-      nombre: d.nombre,
+      nombre: d.nombre ?? d.id,
       descripcion: d.descripcion,
       base,
-      omega: omega(Math.hypot(base.x, base.z)),
+      omega: d.rota === 'sol' ? omega(R_SOL) : omega(Math.hypot(base.x, base.z)),
       escala: d.escala,
       fase: i * 1.7,
+      color: d.color,
+      sol: !!d.sol,
+      verDesde: d.verDesde,
+      vista: d.vista ?? 22,
+      hover: 0,
+      ver: 1,
     };
     s.name = `marcador_${d.id}`;
     return s;
   });
+}
+
+// Rota un punto del plano como lo hace el shader.
+function rotarY(v, a, salida) {
+  const c = Math.cos(a), s = Math.sin(a);
+  return salida.set(v.x * c - v.z * s, v.y, v.x * s + v.z * c);
+}
+
+const suave = (a, b, x) => {
+  const t = Math.min(1, Math.max(0, (x - a) / (b - a)));
+  return t * t * (3 - 2 * t);
+};
+
+// ---------------------------------------------------------------------------
+// Ayudas de escala
+// ---------------------------------------------------------------------------
+
+function crearAnillos() {
+  const g = new THREE.Group();
+  g.name = 'ayuda_anillos';
+  const lineas = [];
+  const rotulos = [];
+  const SEG = 256;
+  const circulo = (r) => {
+    const pts = new Float32Array(SEG * 3);
+    for (let i = 0; i < SEG; i++) {
+      const a = (i / SEG) * Math.PI * 2;
+      pts[i * 3] = r * Math.cos(a);
+      pts[i * 3 + 2] = r * Math.sin(a);
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(pts, 3));
+    return geo;
+  };
+  const ANG_ROT = ANG_SOL + 1.0; // rótulos sobre una diagonal que no pisa al Sol
+  for (let r = 10; r <= 50; r += 10) {
+    const mat = new THREE.LineBasicMaterial({ color: 0x9fbcdc, transparent: true, opacity: 0.16, depthTest: false, depthWrite: false });
+    const l = new THREE.LineLoop(circulo(r), mat);
+    l.renderOrder = 5;
+    l.userData.opacidad = 0.16;
+    g.add(l);
+    lineas.push(l);
+    const s = spriteTexto(`${(r * 1000).toLocaleString('es-AR')} años luz`, 0.024, { px: 56, italica: true, color: '#b9cde4' });
+    s.position.set(r * Math.cos(ANG_ROT), 0, r * Math.sin(ANG_ROT));
+    s.center.set(0.5, -0.25);
+    s.userData.opacidad = 0.75;
+    g.add(s);
+    rotulos.push(s);
+  }
+  // Órbita del Sol, punteada.
+  const geoSol = circulo(R_SOL);
+  const matSol = new THREE.LineDashedMaterial({ color: 0x7fe3ff, transparent: true, opacity: 0.28, dashSize: 0.6, gapSize: 0.5, depthTest: false, depthWrite: false });
+  const orbita = new THREE.LineLoop(geoSol, matSol);
+  orbita.computeLineDistances();
+  orbita.renderOrder = 5;
+  orbita.userData.opacidad = 0.28;
+  g.add(orbita);
+  lineas.push(orbita);
+  const sOrb = spriteTexto('órbita del Sol · una vuelta cada 230 millones de años', 0.021, { px: 52, italica: true, color: '#9fe8ff' });
+  const aOrb = ANG_SOL - 0.5;
+  sOrb.position.set(R_SOL * Math.cos(aOrb), 0, R_SOL * Math.sin(aOrb));
+  sOrb.center.set(0, -0.3);
+  sOrb.userData.opacidad = 0.7;
+  g.add(sOrb);
+  rotulos.push(sOrb);
+  return { grupo: g, lineas, rotulos };
+}
+
+// Nombre de un brazo escrito a lo largo de la espiral, como en un atlas.
+function cintaBrazo(texto, brazo, rMedio, alto, separacion = 0) {
+  const t = texturaTexto(texto, { px: 96, italica: true, espaciado: 0.32, mayus: true, color: '#e4ecf8', peso: 600 });
+  const largo = alto * t.aspecto;
+  // Recorre la espiral desde rMedio hacia los dos lados hasta cubrir `largo`.
+  const punto = (r) => {
+    const th = brazo.offset + Math.log(r / R0) / B;
+    const rr = r + separacion;
+    return new THREE.Vector3(rr * Math.cos(th), 0, rr * Math.sin(th));
+  };
+  const dsdr = Math.sqrt(1 + 1 / (B * B)); // largo de arco por unidad de radio
+  const dr = largo / dsdr;
+  let r1 = rMedio - dr / 2, r2 = rMedio + dr / 2;
+  // Leer de izquierda a derecha desde la vista general (cámara en +Z mirando hacia -Z).
+  const m = punto(rMedio), m2 = punto(rMedio + 0.01);
+  if (m2.x - m.x < 0) [r1, r2] = [r2, r1];
+  const N = 48;
+  const pos = new Float32Array((N + 1) * 2 * 3);
+  const uv = new Float32Array((N + 1) * 2 * 2);
+  const idx = [];
+  for (let i = 0; i <= N; i++) {
+    const k = i / N;
+    const r = r1 + (r2 - r1) * k;
+    const p = punto(r);
+    const q = punto(r + (r2 - r1) * 0.01);
+    const tx = q.x - p.x, tz = q.z - p.z;
+    const n = Math.hypot(tx, tz) || 1;
+    const ux = tz / n, uz = -tx / n; // "arriba" del texto, sin espejar visto desde +Y
+    for (let j = 0; j < 2; j++) {
+      const sgn = j === 0 ? -0.5 : 0.5;
+      const o = (i * 2 + j);
+      pos[o * 3] = p.x + ux * alto * sgn;
+      pos[o * 3 + 1] = 0;
+      pos[o * 3 + 2] = p.z + uz * alto * sgn;
+      uv[o * 2] = k;
+      uv[o * 2 + 1] = j;
+    }
+    if (i < N) {
+      const a = i * 2;
+      idx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+  geo.setIndex(idx);
+  const mat = new THREE.MeshBasicMaterial({ map: t.textura, transparent: true, opacity: 0, depthTest: false, depthWrite: false, side: THREE.DoubleSide });
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.renderOrder = 6;
+  mesh.frustumCulled = false;
+  const pivote = new THREE.Group();
+  pivote.add(mesh);
+  pivote.userData = { omega: omega(rMedio), centro: punto(rMedio), opacidad: 0.8 };
+  return pivote;
+}
+
+function cintaOrion(alto) {
+  // El espolón de Orión es corto: una cinta recta a lo largo del arco, del lado de afuera del Sol.
+  const t = texturaTexto('Brazo de Orión', { px: 96, italica: true, espaciado: 0.22, mayus: true, color: '#bff3ff' });
+  const largo = alto * t.aspecto;
+  const r = R_SOL + 1.6;
+  const a0 = ANG_SOL + 0.05;
+  const geo = new THREE.BufferGeometry();
+  const N = 24;
+  const pos = new Float32Array((N + 1) * 6), uv = new Float32Array((N + 1) * 4), idx = [];
+  for (let i = 0; i <= N; i++) {
+    const k = i / N;
+    // Con a decreciendo, el texto avanza hacia +X (izquierda a derecha en la vista general).
+    const a = a0 + (largo / r) * (0.5 - k) + 0.12;
+    const px = r * Math.cos(a), pz = r * Math.sin(a);
+    const ux = Math.cos(a), uz = Math.sin(a);
+    // tangente hacia a decreciente: (sin a, -cos a); "arriba" sin espejar = (tz, -tx) = (-cos a, -sin a)
+    for (let j = 0; j < 2; j++) {
+      const sgn = j === 0 ? -0.5 : 0.5;
+      const o = i * 2 + j;
+      pos[o * 3] = px - ux * alto * sgn;
+      pos[o * 3 + 2] = pz - uz * alto * sgn;
+      uv[o * 2] = k;
+      uv[o * 2 + 1] = j;
+    }
+    if (i < N) { const b = i * 2; idx.push(b, b + 1, b + 2, b + 1, b + 3, b + 2); }
+  }
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+  geo.setIndex(idx);
+  const mat = new THREE.MeshBasicMaterial({ map: t.textura, transparent: true, opacity: 0, depthTest: false, depthWrite: false, side: THREE.DoubleSide });
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.renderOrder = 6;
+  mesh.frustumCulled = false;
+  const pivote = new THREE.Group();
+  pivote.add(mesh);
+  pivote.userData = { omega: omega(R_SOL), centro: new THREE.Vector3(r * Math.cos(a0 + 0.12), 0, r * Math.sin(a0 + 0.12)), opacidad: 0.55, cerca: true };
+  return pivote;
+}
+
+function crearBrazos() {
+  const g = new THREE.Group();
+  g.name = 'ayuda_brazos';
+  const porNombre = Object.fromEntries(BRAZOS.map((b) => [b.nombre, b]));
+  const cintas = [
+    cintaBrazo('Brazo de Perseo', porNombre['Perseo'], 37, 2.4, 1.8),
+    cintaBrazo('Brazo de Sagitario', porNombre['Sagitario'], 19.5, 2.0, -1.6),
+    cintaBrazo('Brazo de Escudo-Centauro', porNombre['Escudo-Centauro'], 30, 2.4, 1.8),
+    cintaBrazo('Brazo de Norma', porNombre['Norma'], 30, 2.0, 1.6),
+    cintaOrion(0.75),
+  ];
+  for (const c of cintas) g.add(c);
+  return { grupo: g, cintas };
+}
+
+// Burbuja de radio: hasta dónde llegaron las primeras transmisiones (~100 años luz).
+function crearBurbujaRadio() {
+  const g = new THREE.Group();
+  g.name = 'ayuda_radio';
+  const R = 0.1;
+  const mat = new THREE.ShaderMaterial({
+    uniforms: { uOpacidad: { value: 1 }, uColor: { value: new THREE.Color(0x7fe3ff) } },
+    vertexShader: /* glsl */ `
+      varying float vBorde;
+      void main() {
+        vec4 mv = modelViewMatrix * vec4(position, 1.0);
+        vec3 n = normalize(normalMatrix * normal);
+        vBorde = 1.0 - abs(dot(n, normalize(-mv.xyz)));
+        gl_Position = projectionMatrix * mv;
+      }`,
+    fragmentShader: /* glsl */ `
+      uniform float uOpacidad;
+      uniform vec3 uColor;
+      varying float vBorde;
+      void main() {
+        float a = (0.04 + 0.55 * pow(vBorde, 3.0)) * uOpacidad;
+        gl_FragColor = vec4(uColor, a);
+      }`,
+    transparent: true,
+    depthTest: false,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+  });
+  const esfera = new THREE.Mesh(new THREE.SphereGeometry(R, 40, 20), mat);
+  esfera.renderOrder = 7;
+  g.add(esfera);
+  const pts = [];
+  for (let i = 0; i < 96; i++) { const a = (i / 96) * Math.PI * 2; pts.push(new THREE.Vector3(R * Math.cos(a), 0, R * Math.sin(a))); }
+  const anillo = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(pts),
+    new THREE.LineBasicMaterial({ color: 0x7fe3ff, transparent: true, opacity: 0.6, depthTest: false, depthWrite: false }));
+  anillo.renderOrder = 7;
+  g.add(anillo);
+  const rotulo = spriteTexto('señales de radio humanas · unos 100 años luz', 0.022, { px: 52, italica: true, color: '#bff3ff' });
+  rotulo.position.set(R * 0.75, 0, R * 0.75);
+  rotulo.center.set(0, 1.2);
+  g.add(rotulo);
+  return { grupo: g, esfera, anillo, rotulo };
 }
 
 // ---------------------------------------------------------------------------
@@ -496,6 +962,55 @@ export function crearGalaxia({ estrellas = ESTRELLAS_PC, semilla = 1977 } = {}) 
     }
   }
 
+  // --- Capas nuevas con su propio generador, para no alterar el dibujo de arriba.
+  const rnd2 = crearRandom(semilla + 7);
+  const ligero = N < 100000;
+
+  // Nubes de Magallanes: galaxias enanas irregulares, rígidas con el Sol.
+  const nGrande = Math.floor(N * 0.028);
+  const nChica = Math.floor(N * 0.012);
+  const ext = new Buffer(nGrande + nChica);
+  const omSol = omega(R_SOL);
+  const nube = (centro, n, radio, achate, inclinacion) => {
+    const ci = Math.cos(inclinacion), si = Math.sin(inclinacion);
+    for (let i = 0; i < n; i++) {
+      let x, y, z;
+      if (rnd2() < 0.3) { // barra
+        x = rnd2.gauss() * radio * 0.9; y = rnd2.gauss() * radio * 0.18; z = rnd2.gauss() * radio * 0.25;
+      } else {
+        x = rnd2.gauss() * radio; y = rnd2.gauss() * radio * achate; z = rnd2.gauss() * radio * 0.8;
+      }
+      // inclinación respecto del plano
+      const yy = y * ci - z * si, zz = y * si + z * ci;
+      const difusa = rnd2() < 0.1;
+      const c = mezclar(COL.jovenes, COL.disco, rnd2());
+      ext.push(centro.x + x, centro.y + yy, centro.z + zz, c,
+        difusa ? 0.05 : 0.22 + rnd2() * 0.3, difusa ? 2.6 + rnd2() * 2 : 0.4 + rnd2() * 0.3, rnd2(), omSol);
+    }
+  };
+  const posGrande = DEF_MARCADORES.find((d) => d.id === 'nube_grande_magallanes').pos;
+  const posChica = DEF_MARCADORES.find((d) => d.id === 'nube_pequena_magallanes').pos;
+  nube(posGrande, nGrande, 2.6, 0.5, 0.6);
+  nube(posChica, nChica, 1.5, 0.6, -0.4);
+
+  // Nebulosas: brillos rosados sobre los brazos que "respiran" despacio.
+  const nNeb = Math.floor(N / (ligero ? 1200 : 800));
+  const neb = new Buffer(nNeb * 2 + 12);
+  const COL_NEB = [1.0, 0.36, 0.52];
+  for (let i = 0; i < nNeb; i++) {
+    const b = elegirBrazo(rnd2);
+    const r = R0 + 2 + rnd2() * 32;
+    const [x, , z] = puntoBrazo(rnd2, b, r, 0.25 + r * 0.01, 0, 0.2);
+    neb.push(x, rnd2.gauss() * 0.05, z, COL_NEB, 0.05 + rnd2() * 0.04, 0.9 + rnd2() * 1.3, rnd2());
+    neb.push(x + rnd2.gauss() * 0.3, 0, z + rnd2.gauss() * 0.3, mezclar(COL_NEB, [1, 0.7, 0.75], 0.4), 0.07, 0.4 + rnd2() * 0.4, rnd2());
+  }
+  // Las nebulosas con nombre brillan un poco más.
+  for (const [id, col, tam] of [['nebulosa_quilla', COL_NEB, 1.6], ['nebulosa_aguila', [1, 0.55, 0.4], 1.2], ['nebulosa_orion', COL_NEB, 0.5], ['nebulosa_cangrejo', [0.55, 0.75, 1], 0.35]]) {
+    const p = DEF_MARCADORES.find((d) => d.id === id).pos;
+    neb.push(p.x, p.y, p.z, col, 0.14, tam, rnd2());
+    neb.push(p.x, p.y, p.z, col, 0.1, tam * 2.2, rnd2());
+  }
+
   // --- Objetos three
   const grupo = new THREE.Group();
   grupo.name = 'galaxia';
@@ -509,11 +1024,32 @@ export function crearGalaxia({ estrellas = ESTRELLAS_PC, semilla = 1977 } = {}) 
   ajustarEscala(puntos);
   grupo.add(puntos);
 
+  // Posición y dirección de la cámara del último cuadro (para nivel de detalle y fundidos).
+  const camPos = new THREE.Vector3(0, 62, 78);
+  const camDir = new THREE.Vector3(0, -0.62, -0.78);
+  const _mInv = new THREE.Matrix4();
+  const ajusteEst = puntos.onBeforeRender;
+  puntos.onBeforeRender = (renderer, scene, camera, ...resto) => {
+    ajusteEst(renderer, scene, camera, ...resto);
+    _mInv.copy(grupo.matrixWorld).invert();
+    camPos.setFromMatrixPosition(camera.matrixWorld).applyMatrix4(_mInv);
+    camera.getWorldDirection(camDir);
+  };
+
+  const matExt = matEst; // las Nubes de Magallanes comparten material con las estrellas
+  const puntosExt = new THREE.Points(ext.geometria(), matExt);
+  puntosExt.geometry.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 400);
+  puntosExt.name = 'galaxia_magallanes';
+  puntosExt.frustumCulled = false;
+  puntosExt.renderOrder = 0;
+  grupo.add(puntosExt);
+
   const matPolvo = materialPuntos({
     frag: FRAG_POLVO,
     blending: THREE.SubtractiveBlending,
     titileo: 0,
     tamMax: 60,
+    deriva: 0.12,
     extra: { uFuerza: { value: 0.45 } },
   });
   const nubePolvo = new THREE.Points(polvo.geometria(), matPolvo);
@@ -524,46 +1060,252 @@ export function crearGalaxia({ estrellas = ESTRELLAS_PC, semilla = 1977 } = {}) 
   ajustarEscala(nubePolvo);
   grupo.add(nubePolvo);
 
+  const matNeb = materialPuntos({ frag: FRAG_NEBULOSA, blending: THREE.AdditiveBlending, titileo: 0.35, frec: 0.18, tamMax: 90, deriva: 0.04 });
+  const nebulosas = new THREE.Points(neb.geometria(), matNeb);
+  nebulosas.name = 'galaxia_nebulosas';
+  nebulosas.frustumCulled = false;
+  nebulosas.userData.tamMax = 90;
+  nebulosas.renderOrder = 2;
+  ajustarEscala(nebulosas);
+  grupo.add(nebulosas);
+  const materiales = [matEst, matPolvo, matNeb];
+
+  // Andrómeda: un sprite lejano en su dirección real.
+  const matAnd = new THREE.SpriteMaterial({ map: texturaAndromeda(), transparent: true, depthTest: false, depthWrite: false, blending: THREE.AdditiveBlending, opacity: 0.85 });
+  matAnd.rotation = 0.65;
+  const spriteAnd = new THREE.Sprite(matAnd);
+  spriteAnd.scale.set(26, 26, 1);
+  spriteAnd.renderOrder = 3;
+  spriteAnd.name = 'galaxia_andromeda';
+  grupo.add(spriteAnd);
+
+  // --- Marcadores y sus adornos (ondas, retícula); los adornos no son clickeables.
   const marcadores = crearMarcadores();
-  for (const m of marcadores) grupo.add(m);
+  const texOnda = texturaOnda();
+  const texRet = texturaReticula();
+  const adornos = new THREE.Group();
+  adornos.name = 'galaxia_adornos';
+  const nuevoAdorno = (tex, color, opacidad = 1) => {
+    const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, color, transparent: true, opacity: opacidad, depthTest: false, depthWrite: false, sizeAttenuation: false, blending: THREE.AdditiveBlending }));
+    s.renderOrder = 9;
+    adornos.add(s);
+    return s;
+  };
+  for (const m of marcadores) {
+    const ud = m.userData;
+    ud.ondas = ud.sol ? [nuevoAdorno(texOnda, ud.color), nuevoAdorno(texOnda, ud.color)] : [nuevoAdorno(texOnda, ud.color)];
+    if (ud.sol) {
+      ud.reticula = nuevoAdorno(texRet, 0xbff6ff);
+      m.renderOrder = 11;
+    }
+    grupo.add(m);
+  }
+  grupo.add(adornos);
+  const marcAnd = marcadores.find((m) => m.userData.id === 'andromeda');
+  const marcSol = marcadores.find((m) => m.userData.sol);
+
+  // --- Ayudas de escala
+  const anillos = crearAnillos();
+  const brazos = crearBrazos();
+  const radio = crearBurbujaRadio();
+  grupo.add(anillos.grupo, brazos.grupo, radio.grupo);
+  const ayudas = { anillos: true, brazos: true, radio: true };
+  const fundido = { anillos: 1, brazos: 1, radio: 1 };
 
   let tiempo = 0;
   let reloj = 0;
+  let hoverId = null;
+  let focoId = null;
+  const _p = new THREE.Vector3();
   const api = {
     grupo,
     marcadores,
     /** Multiplicador de la rotación (0 = quieta). */
     velocidad: 1,
+    /** Aparición de la galaxia, 0..1 (la maneja animacionEntrada). */
+    intro: 1,
     /** Devuelve el marcador con ese id. */
     marcador(id) {
       return marcadores.find((m) => m.userData.id === id) || null;
+    },
+    /** Prende o apaga ayudas: setAyudas({ anillos, brazos, radio }). */
+    setAyudas(op = {}) {
+      for (const k of Object.keys(ayudas)) if (typeof op[k] === 'boolean') ayudas[k] = op[k];
+      return { ...ayudas };
+    },
+    get ayudas() {
+      return { ...ayudas };
+    },
+    /** Resalta un marcador (o ninguno con null). */
+    setHover(id) {
+      hoverId = id ?? null;
+    },
+    /** Mantiene visible un marcador aunque la cámara esté lejos (p. ej. el seleccionado). */
+    setFoco(id) {
+      focoId = id ?? null;
     },
     actualizar(dt) {
       const paso = Math.min(dt, 0.1);
       tiempo += paso * api.velocidad;
       reloj += paso;
-      matEst.uniforms.uReloj.value = reloj;
-      matEst.uniforms.uTiempo.value = tiempo;
-      matPolvo.uniforms.uTiempo.value = tiempo;
+      for (const mat of materiales) {
+        mat.uniforms.uReloj.value = reloj;
+        mat.uniforms.uTiempo.value = tiempo;
+        mat.uniforms.uIntro.value = api.intro;
+      }
+      const fIntro = suave(0.7, 1, api.intro);
+      const kFade = Math.min(1, paso * 6);
+
       for (const m of marcadores) {
-        const { base, omega: om, escala, fase } = m.userData;
-        const a = -tiempo * om;
-        const c = Math.cos(a), s = Math.sin(a);
-        m.position.set(base.x * c - base.z * s, base.y, base.x * s + base.z * c);
-        const pulso = 0.5 + 0.5 * Math.sin(reloj * 3 + fase);
-        m.scale.setScalar(escala * (0.85 + 0.3 * pulso));
-        m.material.opacity = 0.7 + 0.3 * pulso;
+        const ud = m.userData;
+        const a = -tiempo * ud.omega;
+        rotarY(ud.base, a, m.position);
+        ud.hover += ((hoverId === ud.id ? 1 : 0) - ud.hover) * Math.min(1, paso * 10);
+        const cerca = camPos.distanceTo(m.position) < ud.verDesde;
+        const objetivo = (cerca || focoId === ud.id || hoverId === ud.id ? 1 : 0) * fIntro;
+        ud.ver += (objetivo - ud.ver) * kFade;
+        if (paso === 0) ud.ver = objetivo;
+        const vis = ud.ver > 0.02;
+        if (m.visible !== vis) {
+          m.visible = vis;
+          m.layers.set(vis ? 0 : 31); // oculto: tampoco responde al raycast
+        }
+        const pulso = 0.5 + 0.5 * Math.sin(reloj * 2.4 + ud.fase);
+        const h = ud.hover;
+        const grande = ud.sol ? 1.1 : 1;
+        m.scale.setScalar(ud.escala * grande * (0.92 + 0.14 * pulso) * (1 + 0.55 * h));
+        m.material.opacity = ud.ver * Math.min(1, 0.72 + 0.28 * pulso + h);
+        ud.ondas.forEach((o, j) => {
+          const ciclo = (reloj * (ud.sol ? 0.34 : 0.4) * (1 + 0.8 * h) + ud.fase * 0.13 + j / ud.ondas.length) % 1;
+          o.position.copy(m.position);
+          o.visible = vis;
+          o.scale.setScalar(ud.escala * (ud.sol ? 0.9 + 2.3 * ciclo : 0.8 + 1.8 * ciclo) * (1 + 0.3 * h));
+          o.material.opacity = ud.ver * (1 - ciclo) ** 2 * (ud.sol ? 0.65 : 0.4 + 0.4 * h);
+        });
+        if (ud.reticula) {
+          const r = ud.reticula;
+          r.position.copy(m.position);
+          r.visible = vis;
+          r.material.rotation -= paso * 0.35;
+          r.scale.setScalar(ud.escala * 1.5 * (1 + 0.04 * Math.sin(reloj * 1.3)) * (1 + 0.2 * h));
+          r.material.opacity = ud.ver * 0.9;
+        }
+      }
+      spriteAnd.position.copy(marcAnd.position);
+      matAnd.opacity = 0.85 * fIntro;
+
+      // Ayudas
+      for (const k of Object.keys(fundido)) {
+        fundido[k] += ((ayudas[k] ? 1 : 0) - fundido[k]) * kFade;
+        if (paso === 0) fundido[k] = ayudas[k] ? 1 : 0;
+      }
+      const fA = fundido.anillos * fIntro;
+      anillos.grupo.visible = fA > 0.01;
+      if (anillos.grupo.visible) {
+        for (const l of anillos.lineas) l.material.opacity = l.userData.opacidad * fA;
+        for (const s of anillos.rotulos) s.material.opacity = s.userData.opacidad * fA;
+      }
+      const fB = fundido.brazos * fIntro * suave(0.12, 0.42, Math.abs(camDir.y));
+      brazos.grupo.visible = fB > 0.01;
+      if (brazos.grupo.visible) {
+        for (const c of brazos.cintas) {
+          const om = c.userData.omega;
+          c.rotation.y = tiempo * om;
+          const d = camPos.distanceTo(rotarY(c.userData.centro, -tiempo * om, _p));
+          const zoom = c.userData.cerca
+            ? suave(3, 7, d) * (1 - suave(50, 90, d))
+            : suave(12, 32, d) * (1 - suave(250, 330, d));
+          c.children[0].material.opacity = c.userData.opacidad * fB * zoom;
+        }
+      }
+      const dSol = camPos.distanceTo(marcSol.position);
+      const fR = fundido.radio * fIntro * (1 - suave(5, 10, dSol));
+      radio.grupo.visible = fR > 0.01;
+      if (radio.grupo.visible) {
+        radio.grupo.position.copy(marcSol.position);
+        radio.esfera.material.uniforms.uOpacidad.value = fR;
+        radio.anillo.material.opacity = 0.6 * fR;
+        radio.rotulo.material.opacity = 0.9 * fR;
       }
     },
     dispose() {
-      puntos.geometry.dispose();
-      matEst.dispose();
-      nubePolvo.geometry.dispose();
-      matPolvo.dispose();
-      marcadores[0]?.material.map?.dispose();
-      for (const m of marcadores) m.material.dispose();
+      for (const o of [puntos, puntosExt, nubePolvo, nebulosas]) o.geometry.dispose();
+      for (const mat of materiales) mat.dispose();
+      grupo.traverse((o) => {
+        if (o === puntos || o === puntosExt || o === nubePolvo || o === nebulosas) return;
+        o.geometry?.dispose?.();
+        if (o.material) {
+          if (o.material.map) { o.material.map.dispose(); }
+          o.material.dispose();
+        }
+        if (o.userData?.texto) _textos.delete(o.userData.texto);
+      });
+      if (_ultima === api) _ultima = null;
     },
   };
   api.actualizar(0);
+  _ultima = api;
   return api;
+}
+
+// ---------------------------------------------------------------------------
+// Entrada cinematográfica
+// ---------------------------------------------------------------------------
+
+let _ultima = null;
+
+const easeOutQuart = (t) => 1 - (1 - t) ** 4;
+const easeOutCubic = (t) => 1 - (1 - t) ** 3;
+const easeInOutCubic = (t) => (t < 0.5 ? 4 * t ** 3 : 1 - (-2 * t + 2) ** 3 / 2);
+
+/**
+ * La galaxia se arma desde el centro mientras la cámara llega de costado y baja girando
+ * hasta la vista general. Devuelve una promesa (true si terminó, false si el usuario la
+ * cortó) con un método .cancelar(). Durante la entrada los controles quedan desactivados.
+ *   hasta     posición final de la cámara (por defecto la vista general de main.js)
+ *   objetivo  punto al que mira (por defecto el centro galáctico)
+ *   duracion  en segundos (por defecto 7)
+ */
+export function animacionEntrada(camera, controls, { hasta = new THREE.Vector3(0, 62, 78), objetivo = new THREE.Vector3(), duracion = 7 } = {}) {
+  const gal = _ultima;
+  const fin = new THREE.Spherical().setFromVector3(hasta.clone().sub(objetivo));
+  const rMax = controls?.maxDistance && Number.isFinite(controls.maxDistance) ? controls.maxDistance * 0.98 : Infinity;
+  const ini = new THREE.Spherical(Math.min(fin.radius * 1.75, rMax), 1.4, fin.theta + 2.3);
+  const sph = new THREE.Spherical();
+  const habia = controls ? controls.enabled : true;
+  if (controls) controls.enabled = false;
+  if (gal) gal.intro = 0;
+  const dom = controls?.domElement;
+  let t = 0, raf = 0, ultimo = null, listo = false, resolver;
+  const promesa = new Promise((r) => { resolver = r; });
+  const terminar = (completa) => {
+    if (listo) return;
+    listo = true;
+    cancelAnimationFrame(raf);
+    dom?.removeEventListener('pointerdown', cortar);
+    dom?.removeEventListener('wheel', cortar);
+    if (controls) controls.enabled = habia;
+    if (gal) gal.intro = 1;
+    resolver(completa);
+  };
+  const cortar = () => terminar(false);
+  dom?.addEventListener('pointerdown', cortar);
+  dom?.addEventListener('wheel', cortar, { passive: true });
+  const cuadro = (ahora) => {
+    const dt = ultimo == null ? 0 : Math.min(0.1, (ahora - ultimo) / 1000);
+    ultimo = ahora;
+    t = Math.min(1, t + dt / duracion);
+    sph.radius = ini.radius + (fin.radius - ini.radius) * easeOutQuart(t);
+    sph.phi = ini.phi + (fin.phi - ini.phi) * easeInOutCubic(t);
+    sph.theta = ini.theta + (fin.theta - ini.theta) * easeOutCubic(t);
+    camera.position.setFromSpherical(sph).add(objetivo);
+    if (controls) controls.target.copy(objetivo);
+    camera.lookAt(objetivo);
+    if (gal) gal.intro = Math.min(1, t / 0.8);
+    if (t >= 1) terminar(true);
+    else raf = requestAnimationFrame(cuadro);
+  };
+  cuadro(performance.now());
+  promesa.cancelar = cortar;
+  return promesa;
 }

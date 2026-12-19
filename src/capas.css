@@ -1,1 +1,131 @@
-/* capas.css — estilos del control de capas de sistema.js (#slot-capas). Usar los tokens de style.css. */
+/* capas.css — estilos del control de capas de sistema.js (#slot-capas). Solo tokens de style.css. */
+
+/* la ubicación de #slot-capas la decide style.css (sesión UI); acá solo el panel */
+body:not([data-modo="sistema"]) #slot-capas { display: none; }
+
+.capas {
+  width: 196px;
+  background: var(--panel);
+  border: 1px solid var(--borde);
+  border-radius: var(--radio);
+  color: var(--texto);
+  font-family: var(--sans, inherit);
+  font-size: 13px;
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  overflow: hidden;
+}
+
+.capas summary {
+  list-style: none;
+  cursor: pointer;
+  user-select: none;
+  padding: 10px 14px;
+  font-family: var(--serif, inherit);
+  font-size: 14px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--suave);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.capas summary::-webkit-details-marker { display: none; }
+.capas summary::after {
+  content: "";
+  width: 6px; height: 6px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: rotate(-135deg) translate(-1px, -1px);
+  transition: transform .2s;
+}
+.capas[open] summary::after { transform: rotate(45deg) translate(-2px, -2px); }
+.capas summary:hover, .capas summary:focus-visible { color: var(--texto); }
+
+.capas-lista {
+  display: flex;
+  flex-direction: column;
+  padding: 2px 8px 6px;
+  border-top: 1px solid var(--borde);
+}
+
+.capa {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px;
+  border-radius: calc(var(--radio) / 2);
+  cursor: pointer;
+}
+.capa:hover { background: var(--borde); }
+.capa input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+.capa-interruptor {
+  flex: none;
+  position: relative;
+  width: 26px; height: 14px;
+  border-radius: 999px;
+  border: 1px solid var(--borde);
+  background: var(--bg, transparent);
+  transition: background .2s, border-color .2s;
+}
+.capa-interruptor::after {
+  content: "";
+  position: absolute;
+  top: 2px; left: 2px;
+  width: 8px; height: 8px;
+  border-radius: 50%;
+  background: var(--suave);
+  transition: transform .2s, background .2s;
+}
+.capa input:checked + .capa-interruptor { background: var(--acento); border-color: var(--acento); }
+.capa input:checked + .capa-interruptor::after { transform: translateX(12px); background: var(--texto); }
+.capa input:focus-visible + .capa-interruptor { outline: 2px solid var(--acento); outline-offset: 2px; }
+.capa-nombre { color: var(--suave); transition: color .2s; }
+.capa input:checked ~ .capa-nombre { color: var(--texto); }
+
+.capas-fecha {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 8px 14px 4px;
+  border-top: 1px solid var(--borde);
+}
+.capas-k {
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--suave);
+}
+.capas-v {
+  font-family: var(--serif, inherit);
+  font-size: 16px;
+  font-variant-numeric: tabular-nums;
+}
+
+.capas-acciones {
+  display: flex;
+  gap: 6px;
+  padding: 6px 10px 10px;
+}
+.capas-acciones button {
+  flex: 1;
+  font: inherit;
+  font-size: 12px;
+  color: var(--texto);
+  background: transparent;
+  border: 1px solid var(--borde);
+  border-radius: 999px;
+  padding: 5px 8px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.capas-acciones button:hover { border-color: var(--acento); color: var(--acento); }
+
+/* celular: cerrado de entrada (lo decide sistema.js), más angosto */
+@media (max-width: 760px) {
+  .capas { width: 176px; }
+}
