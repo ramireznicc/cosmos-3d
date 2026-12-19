@@ -4,7 +4,9 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1" />
   <title>Cosmos · de la Vía Láctea al Sistema Solar</title>
-  <link rel="stylesheet" href="src/style.css?v=8" />
+  <link rel="stylesheet" href="src/style.css?v=10" />
+  <link rel="stylesheet" href="src/aprender.css?v=10" />
+  <link rel="stylesheet" href="src/capas.css?v=10" />
   <script type="importmap">
     {
       "imports": {
@@ -25,6 +27,11 @@
   </header>
 
   <p id="ayuda">Tocá un punto brillante para explorar</p>
+
+  <!-- espacio para los módulos didácticos (src/aprender.js, src/recorrido.js): crean su UI acá adentro -->
+  <div id="slot-aprender"></div>
+  <!-- control de capas del Sistema Solar (órbitas, lunas, cinturones): lo crea src/sistema.js -->
+  <div id="slot-capas"></div>
 
   <aside id="panel" aria-hidden="true">
     <button id="cerrar" aria-label="Cerrar">✕</button>
@@ -56,6 +63,6 @@
 
   <footer>Texturas: Solar System Scope (CC BY 4.0) · Datos: NASA</footer>
 
-  <script type="module" src="src/main.js?v=9"></script>
+  <script type="module" src="src/main.js?v=11"></script>
 </body>
 </html>
