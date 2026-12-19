@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Cosmos — Vía Láctea (prueba)</title>
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+      }
+    }
+  </script>
+  <style>
+    html, body { margin: 0; height: 100%; background: #000; overflow: hidden; font-family: system-ui, sans-serif; }
+    canvas { display: block; }
+    #aqui {
+      position: absolute; left: 0; top: 0; pointer-events: none; white-space: nowrap;
+      color: #bff3ff; font-size: 13px; letter-spacing: .04em;
+      transform: translate(14px, -50%);
+      text-shadow: 0 0 6px #000, 0 0 2px #000;
+    }
+    #aqui::before { content: ''; display: inline-block; width: 18px; height: 1px; background: #bff3ff; vertical-align: middle; margin-right: 6px; }
+    #info { position: absolute; left: 12px; bottom: 10px; color: #8899aa; font-size: 12px; }
+  </style>
+</head>
+<body>
+  <div id="aqui" style="display:none">Estás aquí</div>
+  <div id="info"></div>
+  <script type="module">
+    import * as THREE from 'three';
+    import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+    import { crearGalaxia, estrellasRecomendadas } from './src/galaxia.js';
+
+    const params = new URLSearchParams(location.search);
+    const estrellas = Number(params.get('estrellas')) || estrellasRecomendadas();
+
+    const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
+    renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+    renderer.setSize(innerWidth, innerHeight);
+    document.body.appendChild(renderer.domElement);
+
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(55, innerWidth / innerHeight, 0.05, 1000);
+    camera.position.set(0, 55, 80);
+
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+    controls.minDistance = 1;
+    controls.maxDistance = 220;
+
+    const galaxia = crearGalaxia({ estrellas });
+    scene.add(galaxia.grupo);
+    // Para depurar desde la consola
+    Object.assign(window, { galaxia, camera, controls, renderer, scene });
+
+    // Clic en marcadores (ignora arrastres de la cámara)
+    const ray = new THREE.Raycaster();
+    const ptr = new THREE.Vector2();
+    let abajo = null;
+    renderer.domElement.addEventListener('pointerdown', (e) => { abajo = [e.clientX, e.clientY]; });
+    renderer.domElement.addEventListener('pointerup', (e) => {
+      if (!abajo || Math.hypot(e.clientX - abajo[0], e.clientY - abajo[1]) > 5) return;
+      ptr.set((e.clientX / innerWidth) * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
+      ray.setFromCamera(ptr, camera);
+      const hit = ray.intersectObjects(galaxia.marcadores, false)[0];
+      if (hit) console.log(hit.object.userData.id);
+    });
+
+    // Etiqueta "Estás aquí" pegada al marcador del Sol
+    const etiqueta = document.getElementById('aqui');
+    const sol = galaxia.marcador('brazo_orion');
+    const v = new THREE.Vector3();
+    function moverEtiqueta() {
+      sol.getWorldPosition(v).project(camera);
+      const visible = v.z < 1 && Math.abs(v.x) < 1.1 && Math.abs(v.y) < 1.1;
+      etiqueta.style.display = visible ? '' : 'none';
+      if (visible) {
+        const x = (v.x * 0.5 + 0.5) * innerWidth;
+        const y = (-v.y * 0.5 + 0.5) * innerHeight;
+        etiqueta.style.transform = `translate(${x + 14}px, ${y}px) translateY(-50%)`;
+      }
+    }
+
+    addEventListener('resize', () => {
+      camera.aspect = innerWidth / innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(innerWidth, innerHeight);
+    });
+
+    const info = document.getElementById('info');
+    const reloj = new THREE.Clock();
+    let frames = 0, acum = 0;
+    renderer.setAnimationLoop(() => {
+      const dt = reloj.getDelta();
+      galaxia.actualizar(dt);
+      controls.update();
+      renderer.render(scene, camera);
+      moverEtiqueta();
+      frames++; acum += dt;
+      if (acum > 1) { info.textContent = `${estrellas.toLocaleString('es')} estrellas · ${Math.round(frames / acum)} fps`; frames = 0; acum = 0; }
+    });
+  </script>
+</body>
+</html>

@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1" />
+  <title>Cosmos · de la Vía Láctea al Sistema Solar</title>
+  <link rel="stylesheet" href="src/style.css?v=1" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div id="viewer"></div>
+  <div id="labels"></div>
+  <div id="fade"></div>
+
+  <header>
+    <h1>Cosmos</h1>
+    <p id="subtitulo">La Vía Láctea</p>
+  </header>
+
+  <p id="ayuda">Tocá un punto brillante para explorar</p>
+
+  <aside id="panel" aria-hidden="true">
+    <button id="cerrar" aria-label="Cerrar">✕</button>
+    <div id="panel-contenido"></div>
+  </aside>
+
+  <nav id="barra">
+    <div class="grupo" id="grupo-sistema" hidden>
+      <button id="btn-galaxia" title="Volver a la Vía Láctea">🌌 Vía Láctea</button>
+      <span class="sep"></span>
+      <span class="etq">Tiempo</span>
+      <button data-vel="0">⏸</button>
+      <button data-vel="1" class="activo">×1</button>
+      <button data-vel="10">×10</button>
+      <button data-vel="100">×100</button>
+      <span class="sep"></span>
+      <button id="btn-vista" title="Ver todo el sistema">⤢ Todo</button>
+    </div>
+    <div class="grupo" id="grupo-galaxia">
+      <button id="btn-info-galaxia">ⓘ ¿Qué es la Vía Láctea?</button>
+      <button id="btn-entrar" class="primario">☀ Ir al Sistema Solar</button>
+    </div>
+  </nav>
+
+  <div id="loader"><div class="bar"><div id="progress"></div></div><span>Cargando el universo…</span></div>
+
+  <footer>Texturas: Solar System Scope (CC BY 4.0) · Datos: NASA</footer>
+
+  <script type="module" src="src/main.js?v=3"></script>
+</body>
+</html>
