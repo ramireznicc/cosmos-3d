@@ -3,7 +3,7 @@
 De la Vía Láctea al Sistema Solar, en 3D e interactivo. Tocá cada planeta para aprender sobre él.
 
 - **Galaxia:** partículas generadas en `src/galaxia.js` (escala 1 unidad = 1.000 años luz).
-- **Sistema Solar:** modelado en Blender (`guts/blender/cosmos/build_solar.py`) y exportado a `public/models/sistema_solar.glb`.
+- **Sistema Solar:** modelado en Blender (`blender/build_solar.py`; en Blender: `exec(open(ruta).read()); build_all(); exportar()`) y exportado a `public/models/sistema_solar.glb`.
 - **Fichas:** `src/datos.js` (datos de la NASA, en español).
 
 ## Correrlo

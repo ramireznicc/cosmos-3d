@@ -1,10 +1,14 @@
 // Cosmos: de la Vía Láctea al Sistema Solar.
 // Dos escenas que comparten cámara y renderer: la galaxia (partículas, galaxia.js)
-// y el Sistema Solar (GLB exportado de Blender: guts/blender/cosmos/build_solar.py).
+// y el Sistema Solar (GLB exportado de Blender: blender/build_solar.py).
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { DRACOLoader } from "three/addons/loaders/DRACOLoader.js";
+import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
+import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
+import { UnrealBloomPass } from "three/addons/postprocessing/UnrealBloomPass.js";
+import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
 import { crearGalaxia, estrellasRecomendadas } from "./galaxia.js?v=1";
 import { CUERPOS, GALAXIA, pesoEn, cuantasTierras, minutosLuz, formato } from "./datos.js?v=1";
 
@@ -56,7 +60,15 @@ sceneS.add(new THREE.AmbientLight(0x404a60, 0.18));
 
 const VISTA_SISTEMA = { pos: new THREE.Vector3(0, 58, 104), target: new THREE.Vector3(0, 0, 0), min: 1.2, max: 400 };
 
+// bloom: solo lo más brillante (el Sol) resplandece
+const composer = new EffectComposer(renderer);
+composer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+composer.addPass(new RenderPass(sceneS, camera));
+composer.addPass(new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.5, 0.35, 1.0));
+composer.addPass(new OutputPass());
+
 const cuerpos = {};     // id -> Object3D (la malla del cuerpo)
+window.cosmos = { sceneS, cuerpos, camera }; // para depurar desde la consola del navegador
 const pivotes = [];     // { id, piv, radio, angulo, w }
 const clickeables = []; // mallas que responden al clic
 let lunaGrupo = null;
@@ -75,11 +87,13 @@ new GLTFLoader().setDRACOLoader(draco).load(
     raiz.traverse((o) => {
       if (ORDEN.includes(o.name)) cuerpos[o.name] = o;
       if (!o.isMesh) return;
+      // GLTFLoader arma la esfera envolvente desde la caja (radio × 1,73): recalcular la real
+      o.geometry.computeBoundingSphere();
       const m = o.material;
       if (o.name.startsWith("orbita")) { o.visible = false; return; } // se reemplazan por líneas
       if (o.name === "sol") {
         o.material = new THREE.MeshBasicMaterial({ map: m.emissiveMap || m.map, color: 0xffffff });
-        o.material.color.multiplyScalar(1.25);
+        o.material.color.multiplyScalar(2.0);
       } else if (m) {
         m.roughness = 1; m.metalness = 0;
         if (m.transparent) { m.depthWrite = false; m.side = THREE.DoubleSide; }
@@ -114,13 +128,21 @@ new GLTFLoader().setDRACOLoader(draco).load(
       if (!o) continue;
       const r = radioDe(o);
       o.userData.escalaBase = o.scale.clone();
-      o.userData.aumento = id === "sol" || id === "luna" ? 1 : THREE.MathUtils.clamp(2.6 / Math.pow(r, 0.55), 1.1, 3);
+      o.userData.aumento = id === "sol" || id === "luna" ? 1 : THREE.MathUtils.clamp(2.2 / Math.pow(r, 0.55), 1.1, 2.6);
+      // tamaño real comparado con el Sol (que mide SOL_R en la escena)
+      const dk = CUERPOS[id]?.datos.diametro_km;
+      o.userData.real = dk ? (radioDe(cuerpos.sol) * dk) / CUERPOS.sol.datos.diametro_km / r : 1;
     }
     // la Luna y su órbita crecen junto con la Tierra (si no, quedaría pegada)
-    if (lunaGrupo) lunaGrupo.userData.aumento = cuerpos.tierra.userData.aumento;
+    if (lunaGrupo) { lunaGrupo.userData.aumento = 1 + (cuerpos.tierra.userData.aumento - 1) * 0.55; lunaGrupo.userData.real = 1; }
     aplicarAumento();
 
     halo(cuerpos.sol);
+    atmosfera(cuerpos.tierra, 0x5fa8ff, 1.035);
+    atmosfera(cuerpos.venus, 0xffd9a0, 1.03);
+    atmosfera(cuerpos.marte, 0xff9a6a, 1.025, 0.5);
+    atmosfera(cuerpos.neptuno, 0x7fa6ff, 1.03, 0.7);
+    atmosfera(cuerpos.urano, 0xa8f0ff, 1.03, 0.7);
     crearEtiquetas();
     loaderEl.classList.add("done");
   },
@@ -137,6 +159,38 @@ function circulo(r, color, opacity) {
   return line;
 }
 
+// atmósfera: borde brillante (fresnel), solo del lado que mira al Sol
+function atmosfera(planeta, color, escala = 1.03, intensidad = 1) {
+  if (!planeta?.geometry) return;
+  if (!planeta.geometry.boundingSphere) planeta.geometry.computeBoundingSphere();
+  const r = planeta.geometry.boundingSphere.radius * escala;
+  const mat = new THREE.ShaderMaterial({
+    uniforms: { color: { value: new THREE.Color(color) }, intensidad: { value: intensidad } },
+    vertexShader: `
+      varying vec3 vN; varying vec3 vV; varying vec3 vWN; varying vec3 vWP;
+      void main() {
+        vec4 mv = modelViewMatrix * vec4(position, 1.0);
+        vN = normalize(normalMatrix * normal);
+        vV = normalize(-mv.xyz);
+        vWN = normalize(mat3(modelMatrix) * normal);
+        vWP = (modelMatrix * vec4(position, 1.0)).xyz;
+        gl_Position = projectionMatrix * mv;
+      }`,
+    fragmentShader: `
+      uniform vec3 color; uniform float intensidad;
+      varying vec3 vN; varying vec3 vV; varying vec3 vWN; varying vec3 vWP;
+      void main() {
+        float f = pow(1.0 - max(dot(vN, vV), 0.0), 2.6);
+        float sol = smoothstep(-0.25, 0.6, dot(vWN, normalize(-vWP)));
+        gl_FragColor = vec4(color * f * sol * 0.9 * intensidad, 1.0);
+      }`,
+    blending: THREE.AdditiveBlending, transparent: true, depthWrite: false,
+  });
+  const m = new THREE.Mesh(new THREE.SphereGeometry(r, 64, 32), mat);
+  m.raycast = () => {};
+  planeta.add(m);
+}
+
 // resplandor suave alrededor del Sol (sprite con gradiente)
 function halo(sol) {
   if (!sol) return;
@@ -149,7 +203,8 @@ function halo(sol) {
   g.fillStyle = grd; g.fillRect(0, 0, 256, 256);
   const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
   const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: t, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true }));
-  s.scale.setScalar(26);
+  s.scale.setScalar(22);
+  s.material.opacity = 0.45;
   s.raycast = () => {};
   sol.add(s);
 }
@@ -170,7 +225,7 @@ function crearEtiquetas() {
 for (const m of galaxia.marcadores) {
   const id = m.userData.id;
   const nombre = id === "brazo_orion" ? "☀ Estás aquí" : GALAXIA[id]?.nombre ?? id;
-  etiqueta(nombre, m, "galaxia", id, id === "brazo_orion" ? "aqui" : "");
+  etiqueta(nombre, m, "galaxia", id, id === "brazo_orion" ? "aqui" : id === "nebulosa_orion" ? "abajo" : "");
 }
 
 const _v = new THREE.Vector3();
@@ -218,7 +273,12 @@ function radioDe(obj) {
 }
 // aumento de la vista general: 1 = todo agrandado, 0 = tamaño real del modelo
 let aumentoK = 1;
-function factor(o) { return 1 + ((o.userData.aumento ?? 1) - 1) * aumentoK; }
+let realK = 0;          // 1 = tamaños reales (botón "Tamaños reales")
+let modoReal = false;
+function factor(o) {
+  const a = 1 + ((o.userData.aumento ?? 1) - 1) * aumentoK;
+  return a + ((o.userData.real ?? 1) - a) * realK;
+}
 function aplicarAumento() {
   for (const id of ORDEN) {
     const o = cuerpos[id];
@@ -246,6 +306,7 @@ function seleccionar(id) {
   if (!id) return;
   $("#ayuda").classList.add("oculto");
   if (modo === "sistema" && cuerpos[id]) {
+    if (modoReal) ponerModoReal(false);
     const obj = cuerpos[id];
     const r = radioReal(obj);
     const c = obj.getWorldPosition(new THREE.Vector3());
@@ -253,7 +314,8 @@ function seleccionar(id) {
     const haciaSol = id === "sol" ? new THREE.Vector3(0.4, 0.3, 1) : c.clone().negate().normalize();
     const lado = new THREE.Vector3().crossVectors(haciaSol, new THREE.Vector3(0, 1, 0)).normalize();
     const dir = haciaSol.multiplyScalar(0.8).addScaledVector(lado, 0.6).add(new THREE.Vector3(0, 0.3, 0)).normalize();
-    const dist = id === "saturno" ? r * 7 : id === "sol" ? r * 4.5 : r * 4.2;
+    const vertical = camera.aspect < 1 ? 1 / Math.pow(camera.aspect, 0.6) : 1; // pantalla de celular
+    const dist = (id === "saturno" ? r * 7 : id === "sol" ? r * 4.5 : r * 4.2) * vertical;
     focoId = id;
     focoUltimo.copy(c);
     controls.minDistance = r * 1.4;
@@ -417,6 +479,7 @@ function entrarAlSistema() {
 
 function salirALaGalaxia() {
   cerrarFicha();
+  ponerModoReal(false);
   focoId = null;
   volar(new THREE.Vector3(0, 300, 480), new THREE.Vector3(), 1.4, () => fundido(() => {
     modo = "galaxia";
@@ -443,6 +506,25 @@ function verTodo() {
 $("#btn-entrar").addEventListener("click", entrarAlSistema);
 $("#btn-galaxia").addEventListener("click", salirALaGalaxia);
 $("#btn-vista").addEventListener("click", verTodo);
+$("#btn-real").addEventListener("click", () => ponerModoReal(!modoReal));
+
+function ponerModoReal(on) {
+  modoReal = on;
+  $("#btn-real").classList.toggle("activo", on);
+  const nota = $("#nota-real");
+  if (on) {
+    if (focoId) verTodo();
+    const solR = radioDe(cuerpos.sol);
+    const veces = (id, ua) => {
+      const p = pivotes.find((x) => x.id === id);
+      return p ? formato((ua * 215.03 * solR) / p.radio, 0) : "?";
+    };
+    nota.innerHTML = `<b>Tamaños reales.</b> Así de chicos son los planetas al lado del Sol: entran 109 Tierras en su diámetro.
+      Y si las distancias también fueran reales, la Tierra estaría <b>${veces("tierra", 1)} veces</b> más lejos y Neptuno
+      <b>${veces("neptuno", 30.07)} veces</b> más lejos de lo que ves acá.`;
+  }
+  nota.classList.toggle("visible", on);
+}
 $("#btn-info-galaxia").addEventListener("click", () => mostrarFicha(GALAXIA.via_lactea));
 document.querySelectorAll("[data-vel]").forEach((b) => b.addEventListener("click", () => {
   velocidad = Number(b.dataset.vel);
@@ -463,6 +545,7 @@ const DIAS_POR_SEGUNDO = 4; // a velocidad ×1, la Tierra da una vuelta en ~90 s
 const clock = new THREE.Clock();
 const _pos = new THREE.Vector3();
 let vistaOff = 0;
+let vistaOffY = 0;
 renderer.setAnimationLoop(() => {
   const dt = Math.min(clock.getDelta(), 0.1);
 
@@ -482,8 +565,10 @@ renderer.setAnimationLoop(() => {
     }
     if (nubes) nubes.rotateY(0.02 * dias);
     const objetivoK = focoId ? 0 : 1;
-    if (Math.abs(aumentoK - objetivoK) > 0.001) {
+    const objetivoR = modoReal ? 1 : 0;
+    if (Math.abs(aumentoK - objetivoK) > 0.001 || Math.abs(realK - objetivoR) > 0.001) {
       aumentoK += (objetivoK - aumentoK) * Math.min(1, dt * 2.5);
+      realK += (objetivoR - realK) * Math.min(1, dt * 2);
       aplicarAumento();
     }
     if (lunaGrupo) lunaGrupo.rotation.y -= ((2 * Math.PI) / 27.3) * dias;
@@ -507,15 +592,20 @@ renderer.setAnimationLoop(() => {
     if (vuelo.t >= 1) { const cb = vuelo.alFinal; vuelo = null; cb && cb(); }
   }
 
-  // con la ficha abierta (escritorio), correr la escena a la izquierda del panel
-  const abierto = panel.classList.contains("abierto") && innerWidth > 760;
-  const objetivoOff = abierto ? Math.min(panel.offsetWidth + 14, innerWidth * 0.5) / 2 : 0;
-  vistaOff += (objetivoOff - vistaOff) * Math.min(1, dt * 5);
-  if (Math.abs(vistaOff) > 0.5) camera.setViewOffset(innerWidth, innerHeight, vistaOff, 0, innerWidth, innerHeight);
+  // con la ficha abierta, correr la escena: a la izquierda del panel (escritorio)
+  // o hacia arriba de la hoja inferior (celular)
+  const abierto = panel.classList.contains("abierto");
+  const movil = innerWidth <= 760;
+  const objX = abierto && !movil ? Math.min(panel.offsetWidth + 14, innerWidth * 0.5) / 2 : 0;
+  const objY = abierto && movil ? Math.min(panel.offsetHeight + 8, innerHeight * 0.62) / 2 : 0;
+  vistaOff += (objX - vistaOff) * Math.min(1, dt * 5);
+  vistaOffY += (objY - vistaOffY) * Math.min(1, dt * 5);
+  if (Math.abs(vistaOff) > 0.5 || Math.abs(vistaOffY) > 0.5) camera.setViewOffset(innerWidth, innerHeight, vistaOff, vistaOffY, innerWidth, innerHeight);
   else if (camera.view?.enabled) camera.clearViewOffset();
 
   controls.update();
-  renderer.render(modo === "galaxia" ? sceneG : sceneS, camera);
+  if (modo === "galaxia") renderer.render(sceneG, camera);
+  else composer.render();
   actualizarEtiquetas();
 });
 
@@ -523,4 +613,5 @@ addEventListener("resize", () => {
   camera.aspect = innerWidth / innerHeight;
   camera.updateProjectionMatrix();
   renderer.setSize(innerWidth, innerHeight);
+  composer.setSize(innerWidth, innerHeight);
 });
